@@ -121,7 +121,7 @@ function summarizeCappers(results: Result[], directory: CapperDirectoryEntry[]):
       avatar_url: entry.avatar_url ?? getCapperAvatarUrl(entry.name), plays: 0, wins: 0, losses: 0, net_units: 0 })
   }
   for (const result of results) {
-    if (!result.capper_record) continue
+    if (!result.capper_record || result.record_type === 'tailed') continue
     const summary = summaries.get(result.capper)
     if (!summary) continue
     summary.plays += 1
@@ -423,9 +423,16 @@ function Website() {
   const officialResults = publicResults.filter((result) => result.tracking_scope === 'official' && !result.capper_record)
   const visibleResults = officialResults.filter((result) => sport === 'All' || result.sport === sport)
   const cappers = summarizeCappers(publicResults, directory)
+  const teamWins = officialResults.filter((result) => result.status === 'win').length
+  const teamLosses = officialResults.filter((result) => result.status === 'loss').length
+  const teamVoids = officialResults.filter((result) => result.status === 'void').length
+  const teamRisked = officialResults.reduce((total, result) => total + result.units, 0)
+  const teamNetUnits = officialResults.reduce((total, result) => total + result.net_units, 0)
+  const teamRoi = teamRisked > 0 ? teamNetUnits / teamRisked * 100 : 0
   const memberHandle = routePath.startsWith('/members/') ? decodeURIComponent(routePath.slice('/members/'.length)) : null
   const selectedCapper = cappers.find((capper) => capper.slug === profileSlug)
   const selectedCapperName = selectedCapper?.name
+  const isDesignPreview = routePath === '/' || routePath === '/results' || Boolean(selectedCapper)
   useEffect(() => {
     document.title = policyKind
       ? `${policyKind === 'terms' ? 'Terms of Service' : policyKind === 'privacy' ? 'Privacy Notice' : 'Refund Policy'} | Playmaker Picks`
@@ -472,12 +479,15 @@ function Website() {
     )
   }, [routePath, selectedCapperName, sportRouteSlug, policyKind])
   const capperResults = selectedCapper ? publicResults.filter((result) => result.capper_record && result.capper === selectedCapper.name) : []
-  const capperAnalytics = buildCapperAnalytics(capperResults)
-  const capperWins = capperResults.filter((result) => result.status === 'win').length
-  const capperLosses = capperResults.filter((result) => result.status === 'loss').length
-  const capperDecisions = capperWins + capperLosses
-  const authoredRecord = summarizeCapperRecord(capperResults.filter((result) => result.record_type !== 'tailed'))
-  const tailedRecord = summarizeCapperRecord(capperResults.filter((result) => result.record_type === 'tailed'))
+  const authoredCapperResults = capperResults.filter((result) => result.record_type !== 'tailed')
+  const tailedCapperResults = capperResults.filter((result) => result.record_type === 'tailed')
+  const capperAnalytics = buildCapperAnalytics(authoredCapperResults)
+  const authoredUnitsRisked = authoredCapperResults.reduce((total, result) => total + result.units, 0)
+  const authoredRoi = authoredUnitsRisked > 0
+    ? authoredCapperResults.reduce((total, result) => total + capperNetUnits(result), 0) / authoredUnitsRisked * 100
+    : 0
+  const authoredRecord = summarizeCapperRecord(authoredCapperResults)
+  const tailedRecord = summarizeCapperRecord(tailedCapperResults)
   const capperSports = ['All', ...Array.from(new Set(capperResults.map((result) => result.sport)))]
   const visibleCapperResults = sport === 'All' ? capperResults : capperResults.filter((result) => result.sport === sport)
   const closeMenu = () => setMenuOpen(false)
@@ -493,7 +503,7 @@ function Website() {
   const homepageResults = officialResults.slice(homepagePage * 10, (homepagePage + 1) * 10)
 
   return (
-    <div className="site-shell">
+    <div className={`site-shell${isDesignPreview ? ' design-preview' : ''}`}>
       <header className="site-header">
         <Link className="brand" to="/" aria-label="Playmaker Picks home" onClick={closeMenu}>
           <BrandLogo className="brand-logo" />
@@ -591,11 +601,11 @@ function Website() {
             stats: <><div className="capper-profile-metrics">
               <div><span>Settled plays</span><strong>{selectedCapper.plays}</strong></div>
               <div><span>Record</span><strong>{selectedCapper.wins}-{selectedCapper.losses}</strong></div>
-              <div><span>Win rate</span><strong>{capperDecisions ? `${Math.round(capperWins / capperDecisions * 100)}%` : '—'}</strong></div>
+              <div><span>ROI</span><strong className={authoredRoi > 0 ? 'net-positive' : authoredRoi < 0 ? 'net-negative' : ''}>{authoredUnitsRisked ? `${authoredRoi > 0 ? '+' : ''}${authoredRoi.toFixed(1)}%` : '—'}</strong></div>
               <div><span>Net units</span><strong className={selectedCapper.net_units > 0 ? 'net-positive' : selectedCapper.net_units < 0 ? 'net-negative' : ''}>{formatNetUnits(selectedCapper.net_units)}</strong></div>
             </div><div className="capper-record-breakdown" aria-label="Record breakdown">
               <article><span>Authored plays</span><strong>{authoredRecord.wins}-{authoredRecord.losses}</strong><small>{authoredRecord.plays} settled · {formatNetUnits(authoredRecord.net_units)}</small></article>
-              <article><span>Tailed with thumbs-up</span><strong>{tailedRecord.wins}-{tailedRecord.losses}</strong><small>{tailedRecord.plays} settled · {formatNetUnits(tailedRecord.net_units)}</small></article>
+              <article><span>Tailed separately</span><strong>{tailedRecord.wins}-{tailedRecord.losses}</strong><small>{tailedRecord.plays} settled · {formatNetUnits(tailedRecord.net_units)} · excluded from capper record</small></article>
             </div></>,
             picks: <Suspense fallback={<p className="account-state">Loading current picks...</p>}>
               <CurrentPicksFeed key={selectedCapper.name} capper={selectedCapper.name} />
@@ -637,16 +647,28 @@ function Website() {
           <section className="capper-not-found"><p className="eyebrow">Page not found</p><h1>This page isn't on the board.</h1><Link to="/">Return home <ArrowRight size={16} /></Link></section>
         ) : (
           <>
-        <section className="hero-section hero-logo-hero">
-          <div className="hero-logo-stage reveal">
-            <h1 className="visually-hidden">Playmaker Picks</h1>
-            <p className="hero-logo-kicker"><span className="live-dot" /> Now live | Independent sports analysis</p>
-            <HeroArtwork />
-            <p className="hero-logo-tagline">Official plays. Every result stays on the board.</p>
+        <section className="hero-section hero-ledger-hero">
+          <div className="hero-ledger-copy reveal">
+            <p className="hero-logo-kicker"><span className="live-dot" /> Independent sports analysis · Public record</p>
+            <h1>We post.<br />We track.<br /><span>We show.</span></h1>
+            <p className="hero-copy">Official plays, posted before game time. Every result stays on the board—wins, losses, and everything in between.</p>
+            <div className="hero-actions">
+              <a className="button button-primary" href="#results">Explore the record <ArrowRight size={17} /></a>
+              <Link className="button button-quiet" to="/cappers">Meet the cappers</Link>
+            </div>
           </div>
-          <a className="hero-scroll-cue" href="#results" aria-label="Scroll to official results">
-            <span>Explore the official record</span>
-          </a>
+          <div className="hero-ledger-board reveal reveal-delay">
+            <div className="hero-ledger-art"><HeroArtwork /></div>
+            <div className="hero-record-card">
+              <div className="hero-record-heading"><span>Official team record</span><span className={`record-live${loadState === 'error' || loadState === 'configuration' ? ' is-unavailable' : ''}`}><i />{loadState === 'ready' ? 'Verified' : loadState === 'error' || loadState === 'configuration' ? 'Unavailable' : 'Loading'}</span></div>
+              <strong>{loadState === 'ready' ? `${teamWins}-${teamLosses}${teamVoids ? `-${teamVoids}` : ''}` : loadState === 'error' ? 'Unavailable' : 'Loading'}</strong>
+              <div className="hero-record-detail">
+                <span>Net units <b className={teamNetUnits > 0 ? 'net-positive' : teamNetUnits < 0 ? 'net-negative' : ''}>{loadState === 'ready' ? formatNetUnits(teamNetUnits) : '—'}</b></span>
+                <span>ROI <b className={teamRoi > 0 ? 'net-positive' : teamRoi < 0 ? 'net-negative' : ''}>{loadState === 'ready' && teamRisked > 0 ? `${teamRoi > 0 ? '+' : ''}${teamRoi.toFixed(1)}%` : '—'}</b></span>
+              </div>
+              <div className="hero-record-footer"><span>{loadState === 'ready' ? `${officialResults.length} settled plays` : loadState === 'error' || loadState === 'configuration' ? 'Results could not be loaded' : 'Transparent results tracking'}</span><span>{loadState === 'ready' ? `${formatUnits(teamRisked)} risked` : loadState === 'error' || loadState === 'configuration' ? 'Retry below' : 'No results hidden'}</span></div>
+            </div>
+          </div>
         </section>
 
         <Suspense fallback={<section className="personalized-feed"><p className="account-state">Loading your board…</p></section>}>
@@ -674,7 +696,7 @@ function Website() {
               <div className="result-row" role="row" key={`${result.settled_at}-${result.capper}-${index}`}>
                 <span className="result-date">{formatDate(result.settled_at)}<small>{result.sport}</small></span>
                 <span className="result-selection">{result.selection}<small>{result.odds > 0 ? '+' : ''}{result.odds}</small>{!!result.analysis?.trim() && <details className="result-insight"><summary>Capper insight</summary><p>{result.analysis}</p></details>}</span>
-                <span>{result.capper}</span><span>{formatUnits(result.units)}</span>
+                <span>{result.capper === 'Official Playmaker Picks' ? <span className="team-record-owner">Team play</span> : result.capper}</span><span>{formatUnits(result.units)}</span>
                 <span><mark className={`status status-${result.status}`}>{result.status}</mark></span>
                 <span className={result.net_units > 0 ? 'net-positive' : result.net_units < 0 ? 'net-negative' : ''}>{formatNetUnits(result.net_units)}</span>
               </div>
