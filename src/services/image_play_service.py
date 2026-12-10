@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import requests
@@ -45,9 +46,14 @@ def reserve_vision_call() -> None:
 class ImagePlayService:
     PROMPT = (
         "Read this betting slip. Return JSON only with keys: units (number), "
-        "team_name (string or null), and legs (array). Each legs item must have "
-        "selection (string) and odds (American integer, or a payout multiplier written with its x such as \"1.99x\" "
-        "as Sleeper shows; never convert multipliers yourself). Do not guess unreadable text; "
+        "team_name (string or null), entry_payout_type (fixed, variable, none, or unclear), "
+        "entry_payout_multiplier (string or null), and legs (array). Each legs item must have "
+        "selection (string) and odds (American integer, decimal odds, or null). Put a multiplier "
+        "only in entry_payout_multiplier when it is clearly the fixed total return for the whole entry; "
+        "never copy a whole-entry multiplier into each leg's odds. Mark Flex, tiered, partial-win, "
+        "or outcome-dependent payouts as variable, and do not infer a single odds number for them. "
+        "Use none when no entry payout is shown and unclear when the payout basis cannot be identified. "
+        "Do not guess unreadable text; "
         "explain uncertainty in the selection. When readable, each leg may also include: "
         "sport (nfl, ncaa for American college football, basketball, baseball, hockey, football for soccer, mma, or other), "
         "home_name and away_name (full team names), event_date (YYYY-MM-DD in America/New_York or null), "
@@ -192,6 +198,33 @@ class ImagePlayService:
             if units <= 0:
                 raise ValueError("The image reader returned invalid units.")
             data["units"] = units
+        payout_type = data.get("entry_payout_type", "none")
+        if payout_type not in {"fixed", "variable", "none", "unclear"}:
+            raise ValueError("The image reader returned an unknown entry payout type.")
+        if payout_type == "fixed":
+            raw_multiplier = data.get("entry_payout_multiplier")
+            try:
+                multiplier_text = str(raw_multiplier).strip()
+                multiplier = PlayService.normalize_odds(
+                    multiplier_text if multiplier_text[-1:] in {"x", "X", "×"}
+                    else f"{multiplier_text}x",
+                )
+                numeric_multiplier = Decimal(re.sub(r"[xX×]$", "", multiplier_text))
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                raise ValueError("A fixed entry payout requires a readable multiplier greater than 1.00x.") from exc
+            if not numeric_multiplier.is_finite() or numeric_multiplier <= 1:
+                raise ValueError("A fixed entry payout requires a readable multiplier greater than 1.00x.")
+            data["entry_payout"] = {
+                "type": "fixed",
+                "multiplier": format(numeric_multiplier.normalize(), "f"),
+                "american_odds": multiplier,
+            }
+        elif payout_type == "variable":
+            data["entry_payout"] = {"type": "variable"}
+        elif payout_type == "unclear":
+            data["entry_payout"] = {"type": "unclear"}
+        else:
+            data.pop("entry_payout", None)
         legs = data.get("legs")
         if not isinstance(legs, list) or not 1 <= len(legs) <= 10:
             raise ValueError("The image reader could not find 1-10 legs.")
@@ -203,10 +236,12 @@ class ImagePlayService:
             except (TypeError, ValueError):
                 odds = 0
             if odds == 0:
-                if not allow_missing_odds:
+                if not allow_missing_odds and payout_type not in {"fixed", "variable", "unclear"}:
                     raise ValueError("At least one leg's odds could not be read.")
                 odds = None
             leg["odds"] = odds
+        if payout_type == "fixed" and any(leg.get("odds") is not None for leg in legs):
+            raise ValueError("A whole-entry payout cannot be combined with per-leg odds.")
 
 
 image_play_service = ImagePlayService()

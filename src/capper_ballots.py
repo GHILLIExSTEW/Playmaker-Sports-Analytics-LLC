@@ -272,18 +272,27 @@ class CapperBallots(commands.Cog):
         if decision_author_id is not None and str(decision_author_id) != author_id:
             raise ValueError("The saved team approval author does not match the ballot author.")
         author_name = getattr(message.author, "display_name", str(message.author))
+        entry_payout = parsed.get("entry_payout")
+        odds = parsed.get("combined_odds")
+        if odds is None:
+            odds = PlayService.combine_american_odds([int(leg["odds"]) for leg in legs])
+        play_text = []
+        if entry_payout:
+            play_text.append(f"Fixed whole-entry payout: {entry_payout['multiplier']}x")
+        play_text.extend(
+            f"Leg {index}: {leg['selection']}"
+            + (f" ({int(leg['odds']):+d})" if leg.get("odds") is not None else "")
+            for index, leg in enumerate(legs, start=1)
+        )
         payload = await asyncio.to_thread(
             self.official.create_play_record,
             discord_user_id=author_id, username=author_name,
             units=units, legs=len(legs),
-            odds=PlayService.combine_american_odds([int(leg["odds"]) for leg in legs]),
-            play_text="\n".join(
-                f"Leg {index}: {leg['selection']} ({int(leg['odds']):+d})"
-                for index, leg in enumerate(legs, start=1)
-            ),
+            odds=odds,
+            play_text="\n".join(play_text),
             team_name=parsed.get("team_name"), leg_records=legs,
             tracking_scope="official", stars=stars, ballot_message_id=str(message.id),
-            team_approval=decision,
+            team_approval=decision, entry_payout=entry_payout,
         )
         if payload.get("error"):
             raise ValueError(payload["error"])

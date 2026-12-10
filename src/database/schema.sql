@@ -68,6 +68,7 @@ create table if not exists public.plays (
   odds integer not null check (odds <> 0),
   status text not null default 'open' check (status in ('open', 'win', 'loss', 'void', 'partial', 'regraded')),
   play_text text,
+  entry_payout jsonb,
   message_id text,
   capper_frame_path text,
   submission_key uuid unique,
@@ -85,7 +86,7 @@ create table if not exists public.play_draft_legs (
   expected_legs integer not null check (expected_legs >= 1),
   leg_number integer not null check (leg_number >= 1),
   selection text not null,
-  odds integer not null check (odds <> 0),
+  odds integer check (odds <> 0),
   team_name text,
   created_at timestamptz not null default now(),
   unique (draft_id, leg_number)

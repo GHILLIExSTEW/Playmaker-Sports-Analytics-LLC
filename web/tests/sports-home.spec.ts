@@ -217,6 +217,28 @@ test('a failed sport does not block others and can be retried', async ({ page })
   await expect(board.getByRole('alert')).toHaveCount(0)
 })
 
+test('soccer and college-football labels still match their existing result names', async ({ page }) => {
+  await mockSports(page)
+  const results = [
+    { settled_at: '2026-10-10T12:00:00Z', sport: 'Football', capper: 'Test', selection: 'Soccer pick',
+      odds: -110, units: 1, status: 'win', net_units: 0.91, tracking_scope: 'official', capper_record: false },
+    { settled_at: '2026-10-10T12:00:00Z', sport: 'NCAA', capper: 'Test', selection: 'College pick',
+      odds: -110, units: 1, status: 'loss', net_units: -1, tracking_scope: 'official', capper_record: false },
+  ]
+  await page.route('**/rest/v1/rpc/public_settled_results*', (route) => {
+    const filter = new URL(route.request().url()).searchParams.get('sport')?.replace(/^eq\./, '')
+    return route.fulfill({ json: filter ? results.filter((result) => result.sport === filter) : results })
+  })
+  await page.goto('/sports/football')
+  await expect(page.getByRole('heading', { level: 1, name: 'Soccer.' })).toBeVisible()
+  await expect(page.locator('.sport-record-metrics')).toContainText('Settled plays1')
+  await expect(page.locator('.sport-results')).toContainText('Soccer pick')
+  await page.goto('/sports/ncaa')
+  await expect(page.getByRole('heading', { level: 1, name: 'College Football.' })).toBeVisible()
+  await expect(page.locator('.sport-record-metrics')).toContainText('Settled plays1')
+  await expect(page.locator('.sport-results')).toContainText('College pick')
+})
+
 test('empty caches are explicit and recent final events are shown without upcoming events', async ({ page }) => {
   await mockSports(page)
   await page.route('**/rest/v1/rpc/public_sport_events*', async (route) => {
@@ -228,14 +250,14 @@ test('empty caches are explicit and recent final events are shown without upcomi
   })
   await page.goto('/')
   const board = page.getByRole('region', { name: 'Sports schedule and scores' })
-  await expect(board).toContainText('No current Football events are available')
+  await expect(board).toContainText('No current Soccer events are available')
   await board.getByRole('button', { name: 'MMA', exact: true }).click()
   await expect(board.getByRole('article')).toContainText('Recent fight')
   await expect(board.getByRole('article')).toContainText('Finished')
 })
 
 for (const [sportName, leagueName] of [
-  ['Football', 'Major League Soccer'], ['Basketball', 'NBA'], ['Basketball', 'NBA W'],
+  ['Soccer', 'Major League Soccer'], ['Basketball', 'NBA'], ['Basketball', 'NBA W'],
   ['Baseball', 'MLB'], ['Hockey', 'NHL'], ['Hockey', 'AHL'],
   ['Rugby', 'Major League Rugby'], ['Volleyball', 'Pro Volleyball Federation'],
 ]) {

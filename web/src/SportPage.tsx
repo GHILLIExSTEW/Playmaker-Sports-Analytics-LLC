@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { ArrowRight } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { fetchSportEvents, finalEventStatuses, formatEventScore, type SportEvent } from './sportEvents'
-import { sportsCatalog } from './sportsCatalog'
+import { getSportResultNames, sportsCatalog } from './sportsCatalog'
 
 type Result = {
   settled_at: string
@@ -38,7 +38,7 @@ function formatScheduleGroupLabel(sportSlug: string, event: SportEvent): string 
 }
 
 function eventSeasonLabel(sportName: string, event: SportEvent): string {
-  if (sportName === 'NCAA') return String(new Date(event.start_at).getFullYear())
+  if (sportName === 'College Football') return String(new Date(event.start_at).getFullYear())
   return event.season || ''
 }
 
@@ -82,7 +82,7 @@ function SportPageContent({ sport, results, loadState }: { sport: (typeof sports
     return () => { cancelled = true }
   }, [sport])
 
-  const sportResultNames = sport.slug === 'american-football' ? new Set(['nfl', 'american football']) : new Set([sport.name.toLowerCase()])
+  const sportResultNames = new Set(getSportResultNames(sport).map((name) => name.toLowerCase()))
   const sportResults = results.filter((result) => sportResultNames.has(result.sport.trim().toLowerCase()))
   const wins = sportResults.filter((result) => result.status === 'win').length
   const losses = sportResults.filter((result) => result.status === 'loss').length

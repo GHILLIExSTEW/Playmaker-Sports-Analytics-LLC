@@ -16,7 +16,7 @@ import src.forum_health as health
 from src.capper_slip_reviews import CapperSlipReviews, SlipConfirmation, review_embed
 from src.services.ballot_vote_service import approval_text, slip_rating, tail_rating
 from src.services.slip_review_service import (
-    confirmed_legs, parse_cutoff, parse_event_start, response_choices, review_time,
+    confirmed_entry_payout, confirmed_legs, parse_cutoff, parse_event_start, response_choices, review_time,
 )
 
 
@@ -152,6 +152,28 @@ def test_confirmed_legs_preserve_only_matching_metadata():
             confirmed_legs(text, previous)
 
 
+def test_confirmed_legs_allow_blank_odds_only_for_entry_payout_confirmation():
+    assert confirmed_legs("Wolves ML | ", [], allow_missing_odds=True) == [
+        {"selection": "Wolves ML", "odds": None},
+    ]
+    with pytest.raises(ValueError, match="valid odds"):
+        confirmed_legs("Wolves ML | ", [])
+
+
+def test_confirmed_entry_payout_requires_fixed_total_return_and_no_per_leg_odds():
+    parsed = {"entry_payout": {"type": "fixed"}}
+    legs = [{"selection": "A", "odds": None}, {"selection": "B", "odds": None}]
+    assert confirmed_entry_payout("3X", parsed, legs) == {
+        "type": "fixed", "multiplier": "3", "american_odds": 200,
+    }
+    with pytest.raises(ValueError, match="Flex and tiered"):
+        confirmed_entry_payout("3x", {"entry_payout": {"type": "variable"}}, legs)
+    with pytest.raises(ValueError, match="not both"):
+        confirmed_entry_payout("3x", {}, [{"selection": "A", "odds": -110}])
+    with pytest.raises(ValueError, match="Enter odds for every leg"):
+        confirmed_entry_payout("", {}, legs)
+
+
 def test_conflicts_are_unresolved_and_missing_never_means_no():
     row = saved_row()
     row["response_states"]["43"] = {"yes": True, "no": True}
@@ -182,12 +204,12 @@ def test_tail_approval_text_reports_tails_and_unanimity():
     assert approval_text(approval, 3).endswith("Every capper tailed")
 
 
-def test_author_modal_requires_start_but_cutoff_is_optional(monkeypatch):
+def test_author_modal_collects_stake_and_fixed_entry_payout(monkeypatch):
     async def check():
         cog, _, _ = make_cog(monkeypatch)
         modal = SlipConfirmation(cog, saved_row())
         assert modal.start.default == ""
-        assert modal.start.required and not modal.cutoff.required
+        assert modal.start.required and modal.units.required and not modal.entry_payout.required
     asyncio.run(check())
 
 
@@ -209,53 +231,112 @@ def test_friendly_times():
             parse_event_start(bad, now)
 
 
-def test_confirm_saves_author_cutoff_and_frozen_roster(monkeypatch):
+def test_confirm_opens_objective_review_without_a_vote_or_cutoff(monkeypatch):
     async def check():
         cog, channel, prompt = make_cog(monkeypatch)
         row = saved_row()
+        row["policy_version"] = "slip-v3"
         row["cutoff_at"] = None
-        cog.store.get.side_effect = [row, saved_row()]
+        row["event_starts_at"] = None
+        updated = deepcopy(row)
+        updated["event_starts_at"] = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        cog.store.get.side_effect = [row, updated]
+        cog.evaluate = AsyncMock()
         interaction = SimpleNamespace(
             user=SimpleNamespace(id=42), guild_id=123, channel_id=module.CAPPER_BALLOT_CHANNEL_ID,
             followup=SimpleNamespace(send=AsyncMock()),
         )
         now = datetime.now(timezone.utc)
-        start, cutoff = now + timedelta(hours=1), now + timedelta(minutes=30)
-        await cog.confirm(interaction, 500, "Wolves ML | +100", start.isoformat(), cutoff.isoformat())
-        args = cog.store.open.call_args.args
+        start = now + timedelta(hours=1)
+        await cog.confirm(interaction, 500, "Wolves ML | +100", start.isoformat(), "1.25", "")
+        args = cog.store.open_v3.call_args.args
         assert args[:3] == (500, 42, {42, 43, 44, 45, 46})
-        assert args[-2:] == (start, cutoff)
-        prompt.clear_reactions.assert_awaited_once()
-        prompt.add_reaction.assert_awaited_once_with(module.TAIL)
+        assert args[-1] == start
+        assert args[3]["units"] == 1.25
+        prompt.clear_reactions.assert_not_awaited()
+        prompt.add_reaction.assert_not_awaited()
         channel.send.assert_awaited_once()
-        assert str(int(cutoff.timestamp())) in channel.send.call_args.args[0]
+        assert "Author-selected stake: 1.25u" in channel.send.call_args.args[0]
+        cog.evaluate.assert_awaited_once()
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("kind", ["past", "after-start", "wrong-author", "changed-source", "roster"])
+def test_objective_review_rejection_never_auto_publishes_a_free_play(monkeypatch):
+    cog, channel, prompt = make_cog(monkeypatch)
+    row = saved_row()
+    row.update(
+        policy_version="slip-v3",
+        event_starts_at=(datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
+        decision={"lead_id": "43"},
+    )
+    rejected = deepcopy(row)
+    rejected.update(
+        state="rejected",
+        decision={
+            "outcome": "rejected", "free_play_eligible": True,
+            "eligibility_reason": "Three-leg parlays must have combined odds below +500.",
+        },
+    )
+    cog.store.get.return_value = rejected
+    cog.store.finalize_v3.return_value = rejected["decision"]
+
+    asyncio.run(cog.evaluate_v3(channel, row))
+
+    cog.publish_free_play.assert_not_awaited()
+    assert prompt.edit.call_args.kwargs["embed"].title == "Not an official pick"
+    controls = prompt.edit.call_args.kwargs["view"].children
+    assert any(item.custom_id == "pm:sr:500:freeplay" for item in controls)
+
+
+def test_objective_approval_button_records_only_explicit_peer_approval(monkeypatch):
+    async def check():
+        cog, _, _ = make_cog(monkeypatch)
+        row = saved_row()
+        row.update(policy_version="slip-v3", decision={"approval_required": True})
+        interaction = SimpleNamespace(
+            data={"custom_id": "pm:sr:500:approve"},
+            guild_id=123, user=SimpleNamespace(id=43, bot=False),
+            channel_id=module.CAPPER_BALLOT_CHANNEL_ID,
+            message=SimpleNamespace(id=900),
+            response=SimpleNamespace(defer=AsyncMock(), is_done=Mock(return_value=True)),
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+        cog.store.get.return_value = row
+        cog.store.approve_v3.return_value = "saved"
+        cog.evaluate_v3 = AsyncMock()
+
+        await cog.on_interaction(interaction)
+
+        cog.store.approve_v3.assert_called_once_with(500, 43)
+        cog.evaluate_v3.assert_awaited_once()
+        interaction.followup.send.assert_awaited_once_with("Your approval was recorded.", ephemeral=True)
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("kind", ["past", "wrong-author", "changed-source", "roster"])
 def test_invalid_confirmation_does_not_open(monkeypatch, kind):
     async def check():
         cog, _, _ = make_cog(monkeypatch)
         row = saved_row()
+        row["policy_version"] = "slip-v3"
         row["cutoff_at"] = None
+        row["event_starts_at"] = None
         cog.store.get.return_value = row
         interaction = SimpleNamespace(
             user=SimpleNamespace(id=43 if kind == "wrong-author" else 42),
             guild_id=123, channel_id=module.CAPPER_BALLOT_CHANNEL_ID,
         )
         now = datetime.now(timezone.utc)
-        start, cutoff = now + timedelta(minutes=20), now + timedelta(minutes=10)
+        start = now + timedelta(minutes=20)
         if kind == "past":
-            cutoff = now - timedelta(seconds=1)
-        elif kind == "after-start":
-            cutoff = start
+            start = now - timedelta(seconds=1)
         elif kind == "changed-source":
             cog.valid_source.return_value = False
         elif kind == "roster":
             cog.publisher.tracked_operators.return_value = None
         with pytest.raises(ValueError):
-            await cog.confirm(interaction, 500, "Wolves ML | +100", start.isoformat(), cutoff.isoformat())
-        cog.store.open.assert_not_called()
+            await cog.confirm(interaction, 500, "Wolves ML | +100", start.isoformat(), "1", "")
+        cog.store.open_v3.assert_not_called()
     asyncio.run(check())
 
 
@@ -524,7 +605,7 @@ def test_waiting_unit_prompt_is_published_automatically(monkeypatch):
 
     asyncio.run(cog.publish_waiting_personal_free_plays())
 
-    cog.store.claim_personal_free_play_units.assert_called_once_with(500, 300, 42, 200, 900, 1)
+    cog.store.claim_personal_free_play_units.assert_called_once_with(500, 300, 42, 200, 900, 1.5)
     cog.publish_free_play.assert_awaited_once()
     assert cog.publisher.official.create_play_record.call_args.kwargs["units"] == 1
     assert prompt.edit.call_args.kwargs["view"] is None
@@ -923,6 +1004,7 @@ def test_controls_acknowledge_before_slow_database_and_prepare_modal_safely(monk
         row = saved_row()
         if action == "confirm":
             row["cutoff_at"] = None
+            row["event_starts_at"] = None
         acknowledged = []
         started = time.monotonic()
         request = SimpleNamespace(
@@ -1344,14 +1426,14 @@ def test_submission_notice_explains_acknowledgement_and_seeds_handshake(monkeypa
         notice.edit.assert_awaited_once()
         text = notice.edit.call_args.kwargs["content"]
         assert module.ACKNOWLEDGEMENT_EMOJI in text
-        assert "Posts submitted without this acknowledgement are deleted" in text
-        assert "ONLY this READ FIRST rules thread is read-only." in text
-        assert "All separate ballot posts allow replies and discussion." in text
-        assert "Lakers vs Celtics; Musetti vs Struff" in text
-        assert "NBA 3-leg parlay" in text
-        assert "The message/body can be blank when the image is attached." in text
-        assert "Reviews and Free Plays have no daily count limit." in text
-        assert "three team plays daily (Eastern)" in text
+        assert "Unacknowledged posts are deleted" in text
+        assert "this READ FIRST thread is read-only" in text
+        assert "Replies and discussion are enabled." in text
+        assert "Lakers-Celtics" in text
+        assert "the body may be blank" in text
+        assert "The first three official picks authored per Eastern day need no " in text
+        assert "each additional pick needs one other active capper's approval." in text
+        assert "three team plays daily (Eastern)" not in text
         assert len(text) <= 2000
         notice.add_reaction.assert_awaited_once_with(module.ACKNOWLEDGEMENT_EMOJI)
         reply.delete.assert_awaited_once()

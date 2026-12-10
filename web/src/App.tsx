@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   ArrowRight, Menu,
   MessageCircle, X,
@@ -9,7 +9,7 @@ import { capperSlug } from './capperIdentity'
 import { headingFonts, type CapperTheme, type CapperSection } from './capperAppearance'
 import { MemberAccessProvider, OperatorResearchAccess } from './MemberAccess'
 import { supabase } from './supabaseClient'
-import { sportsCatalog } from './sportsCatalog'
+import { getSportResultNames, sportsCatalog } from './sportsCatalog'
 import SportsDropdown from './SportsDropdown'
 import type { PolicyKind } from './PolicyPage'
 import './App.css'
@@ -34,7 +34,7 @@ type Result = {
 type LoadState = 'loading' | 'ready' | 'error' | 'configuration'
 type CapperSummary = { name: string; slug: string; avatar_url?: string | null; plays: number; wins: number; losses: number; net_units: number }
 type CapperRecordBreakdown = { plays: number; wins: number; losses: number; net_units: number }
-type PublicResultsQuery = { capper?: string; sport?: string; officialOnly?: boolean }
+type PublicResultsQuery = { capper?: string; sport?: string; sports?: string[]; officialOnly?: boolean }
 
 const resultsPageSize = 1000
 const maxCapperUnits = 3
@@ -84,13 +84,13 @@ async function fetchCapperDirectory(): Promise<CapperDirectoryEntry[]> {
 async function fetchPublicResults(options: PublicResultsQuery = {}): Promise<Result[]> {
   if (!supabase) throw new Error('Public Supabase configuration is missing.')
 
-  const fetchAll = async (rpc: 'public_settled_results' | 'public_capper_settled_results') => {
+  const fetchAll = async (rpc: 'public_settled_results' | 'public_capper_settled_results', sport?: string) => {
     const results: Result[] = []
     for (let offset = 0; ; offset += resultsPageSize) {
       let request = supabase.rpc(rpc)
       if (options.capper) request = request.eq('capper', options.capper)
       if (options.officialOnly) request = request.eq('tracking_scope', 'official').eq('capper_record', false)
-      if (options.sport) request = request.eq('sport', options.sport)
+      if (sport ?? options.sport) request = request.eq('sport', sport ?? options.sport)
       const { data, error } = await request.range(offset, offset + resultsPageSize - 1)
       if (error) throw error
       if (!Array.isArray(data)) throw new Error('Unexpected results response.')
@@ -98,8 +98,11 @@ async function fetchPublicResults(options: PublicResultsQuery = {}): Promise<Res
       if (data.length < resultsPageSize) return results
     }
   }
+  const resultRows = options.sports?.length
+    ? (await Promise.all(options.sports.map((sport) => fetchAll('public_settled_results', sport)))).flat()
+    : await fetchAll('public_settled_results')
   const [results, teamCapperResults] = await Promise.all([
-    fetchAll('public_settled_results'),
+    Promise.resolve(resultRows),
     options.officialOnly ? Promise.resolve([]) : fetchAll('public_capper_settled_results'),
   ])
   return [
@@ -304,7 +307,12 @@ function Website() {
   const policyKind: PolicyKind | null = routePath === '/terms' ? 'terms' : routePath === '/privacy' ? 'privacy' : routePath === '/refunds' ? 'refunds' : null
   const sportRouteSlug = routePath.startsWith('/sports/') ? routePath.slice('/sports/'.length) : null
   const profileSlug = routePath.startsWith('/cappers/') ? decodeURIComponent(routePath.slice('/cappers/'.length).replace(/\/$/, '')) : null
-  const sportRouteName = sportsCatalog.find((item) => item.slug === sportRouteSlug)?.name
+  const sportRoute = sportsCatalog.find((item) => item.slug === sportRouteSlug)
+  const sportRouteName = sportRoute?.name
+  const sportRouteResultNames = useMemo(
+    () => sportRoute ? getSportResultNames(sportRoute) : [],
+    [sportRoute],
+  )
   const [menuOpen, setMenuOpen] = useState(false)
   const [sport, setSport] = useState('All')
   const [resultsPage, setResultsPage] = useState(0)
@@ -328,7 +336,7 @@ function Website() {
         : routePath === '/results'
           ? 'official'
           : sportRouteSlug
-            ? `sport:${sportRouteName ?? ''}`
+            ? `sport:${sportRouteSlug}`
             : 'all'
   const directoryLoaded = useRef(false)
   const publicResultsCache = useRef(new Map<string, Result[]>())
@@ -369,7 +377,8 @@ function Website() {
         ? fullHistory.filter((result) => result.tracking_scope === 'official' && !result.capper_record)
         : publicResultsMode.startsWith('sport:')
           ? fullHistory.filter((result) =>
-            result.tracking_scope === 'official' && !result.capper_record && result.sport === sportRouteName)
+              result.tracking_scope === 'official' && !result.capper_record
+              && sportRouteResultNames.some((name) => name.toLowerCase() === result.sport.toLowerCase()))
           : fullHistory.filter((result) => result.capper === profileCapperName)
       publicResultsCache.current.set(publicResultsMode, projected)
       setResults(projected)
@@ -383,7 +392,7 @@ function Website() {
       : publicResultsMode === 'official'
         ? { officialOnly: true }
         : publicResultsMode.startsWith('sport:')
-          ? { officialOnly: true, sport: sportRouteName }
+        ? { officialOnly: true, sports: sportRouteResultNames }
           : {}
     fetchPublicResults(options)
       .then((loadedResults) => {
@@ -398,7 +407,7 @@ function Website() {
       })
 
     return () => { cancelled = true }
-  }, [publicResultsMode, resultsRetryCount, profileCapperName, sportRouteName])
+  }, [publicResultsMode, resultsRetryCount, profileCapperName, sportRouteName, sportRouteResultNames])
 
   useEffect(() => {
     if (location.pathname !== '/') {

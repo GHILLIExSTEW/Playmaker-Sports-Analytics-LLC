@@ -41,6 +41,48 @@ def test_image_play_validation_normalizes_decimal_odds():
     assert data["legs"][0]["odds"] == 44
 
 
+@pytest.mark.parametrize(("multiplier", "odds", "normalized"), [
+    ("1.5x", -200, "1.5"), ("2x", 100, "2"), ("3.5x", 250, "3.5"), ("2X", 100, "2"),
+])
+def test_image_play_keeps_fixed_entry_payout_separate_and_converts_once(multiplier, odds, normalized):
+    data = {
+        "entry_payout_type": "fixed",
+        "entry_payout_multiplier": multiplier,
+        "legs": [{"selection": "Pick one", "odds": None}, {"selection": "Pick two", "odds": None}],
+    }
+
+    ImagePlayService._validate(data, allow_missing_odds=True)
+
+    assert data["entry_payout"] == {
+        "type": "fixed",
+        "multiplier": normalized,
+        "american_odds": odds,
+    }
+    assert all(leg["odds"] is None for leg in data["legs"])
+
+
+def test_image_play_marks_flex_payout_as_variable_without_converting_headline():
+    data = {
+        "entry_payout_type": "variable",
+        "entry_payout_multiplier": "10x",
+        "legs": [{"selection": "Pick one", "odds": None}, {"selection": "Pick two", "odds": None}],
+    }
+
+    ImagePlayService._validate(data, allow_missing_odds=True)
+
+    assert data["entry_payout"] == {"type": "variable"}
+    assert all(leg["odds"] is None for leg in data["legs"])
+
+
+def test_image_play_rejects_mixing_fixed_entry_payout_and_leg_odds():
+    with pytest.raises(ValueError, match="cannot be combined"):
+        ImagePlayService._validate({
+            "entry_payout_type": "fixed",
+            "entry_payout_multiplier": "3x",
+            "legs": [{"selection": "Pick one", "odds": -110}],
+        }, allow_missing_odds=True)
+
+
 def response(content, status=200):
     return SimpleNamespace(
         status_code=status, text=str(content), raise_for_status=lambda: None,

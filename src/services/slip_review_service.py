@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal, InvalidOperation
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -141,7 +142,7 @@ def parse_cutoff(text: str, start: datetime, now: datetime | None = None, *, def
     return result
 
 
-def confirmed_legs(text: str, previous: list[dict]) -> list[dict]:
+def confirmed_legs(text: str, previous: list[dict], *, allow_missing_odds: bool = False) -> list[dict]:
     legs = []
     for line in text.splitlines():
         if not line.strip():
@@ -149,17 +150,47 @@ def confirmed_legs(text: str, previous: list[dict]) -> list[dict]:
         selection, separator, odds = line.rpartition("|")
         if not separator or not selection.strip():
             raise ValueError("Enter one leg per line as Selection | American odds.")
-        try:
-            normalized = PlayService.normalize_odds(odds.strip())
-        except ValueError:
-            raise ValueError(f"Add valid odds for '{selection.strip()}' after the | (for example -110 or +150).") from None
-        if normalized == 0:
-            raise ValueError(f"Add valid odds for '{selection.strip()}' after the | (for example -110 or +150).")
+        if allow_missing_odds and not odds.strip():
+            normalized = None
+        else:
+            try:
+                normalized = PlayService.normalize_odds(odds.strip())
+            except ValueError:
+                raise ValueError(f"Add valid odds for '{selection.strip()}' after the | (for example -110 or +150).") from None
+            if normalized == 0:
+                raise ValueError(f"Add valid odds for '{selection.strip()}' after the | (for example -110 or +150).")
         old = next((leg for leg in previous if leg["selection"] == selection.strip() and leg["odds"] == normalized), {})
         legs.append({**old, "selection": selection.strip(), "odds": normalized})
     if not 1 <= len(legs) <= 10:
         raise ValueError("Confirm 1-10 legs.")
     return legs
+
+
+def confirmed_entry_payout(text: str, parsed: dict, legs: list[dict]) -> dict | None:
+    if (parsed.get("entry_payout") or {}).get("type") == "variable":
+        raise ValueError("Flex and tiered payouts cannot be priced from the headline multiplier.")
+    value = text.strip()
+    if not value:
+        if any(leg.get("odds") is None for leg in legs):
+            raise ValueError("Enter odds for every leg or confirm the fixed whole-entry payout multiplier.")
+        return None
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*[xX×]?", value)
+    if match is None:
+        raise ValueError("Enter a fixed whole-entry multiplier greater than 1, such as 3x.")
+    try:
+        multiplier = Decimal(match.group(1))
+        if not multiplier.is_finite() or multiplier <= 1:
+            raise ValueError
+        american_odds = PlayService.normalize_odds(f"{multiplier}x")
+    except (InvalidOperation, ValueError):
+        raise ValueError("Enter a fixed whole-entry multiplier greater than 1, such as 3x.") from None
+    if any(leg.get("odds") is not None for leg in legs):
+        raise ValueError("Use either per-leg odds or a fixed whole-entry payout, not both.")
+    return {
+        "type": "fixed",
+        "multiplier": format(multiplier.normalize(), "f"),
+        "american_odds": american_odds,
+    }
 
 
 def response_choices(row: dict) -> dict[str, str]:
@@ -234,9 +265,14 @@ class SlipReviewStore(BallotStore):
             raise RuntimeError("The deleted invalid-post marker was not saved.")
 
     def pending(self) -> list[dict]:
-        return supabase_service.select(
+        legacy = supabase_service.select(
             "capper_ballots", "*", {"state": "pending", "policy_version": TAIL_POLICY_VERSION},
         ).data or []
+        current = supabase_service._execute(
+            lambda: supabase_service._ensure_client().table("capper_ballots").select("*")
+            .eq("state", "pending").eq("policy_version", "slip-v3").execute(),
+        ).data or []
+        return [*legacy, *current]
 
     def update_review(self, message_id: int, **values) -> None:
         result = supabase_service.update(
@@ -252,6 +288,30 @@ class SlipReviewStore(BallotStore):
             p_start=start.isoformat(), p_cutoff=cutoff.isoformat(),
             p_daily_limit=None,
         )
+
+    def open_v3(self, message_id: int, author_id: int, roster: set[int], parsed: dict, start: datetime) -> dict:
+        return self.rpc(
+            "open_capper_slip_v3", p_message_id=str(message_id), p_author_id=str(author_id),
+            p_roster=sorted(str(voter) for voter in roster), p_parsed=parsed,
+            p_start=start.isoformat(),
+        )
+
+    def approve_v3(self, message_id: int, voter_id: int) -> str:
+        status = self.rpc(
+            "approve_capper_slip_v3", p_message_id=str(message_id), p_voter_id=str(voter_id),
+        )
+        if status not in {"saved", "closed", "ineligible", "author-confirmed", "already-approved"}:
+            raise RuntimeError("Unknown official-play approval result.")
+        return status
+
+    def finalize_v3(self, message_id: int) -> dict | None:
+        return self.rpc("finalize_capper_slip_v3", p_message_id=str(message_id))
+
+    def opt_in_v3_free_play(self, message_id: int, author_id: int, channel_id: int, units: Decimal) -> bool:
+        return self.rpc(
+            "opt_in_capper_slip_free_play_v3", p_message_id=str(message_id),
+            p_author_id=str(author_id), p_channel_id=str(channel_id), p_units=str(units),
+        ) is True
 
     def delete_failed_review(self, message_id: int) -> bool:
         return self.rpc("delete_failed_capper_slip", p_message_id=str(message_id)) is True

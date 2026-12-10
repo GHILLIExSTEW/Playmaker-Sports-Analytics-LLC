@@ -19,7 +19,7 @@ type CurrentPick = {
   units: number
   approval_yes: number | null
   eligible_cappers: number | null
-  approval_policy: 'roster-v1' | 'slip-v1' | null
+  approval_policy: 'roster-v1' | 'slip-v1' | 'slip-v3' | null
   approval_no: number | null
   approval_pass: number | null
   can_edit_insight: boolean
@@ -46,7 +46,7 @@ function parsePicks(value: unknown): CurrentPick[] {
     const passed = 'approval_pass' in row ? row.approval_pass : null
     const canEditInsight = 'can_edit_insight' in row ? row.can_edit_insight : false
     if (canEditInsight !== null && typeof canEditInsight !== 'boolean') throw new Error('Unexpected insight editing permission.')
-    if (policy !== null && policy !== 'roster-v1' && policy !== 'slip-v1') throw new Error('Unknown team approval policy.')
+    if (policy !== null && policy !== 'roster-v1' && policy !== 'slip-v1' && policy !== 'slip-v3') throw new Error('Unknown team approval policy.')
     if ((approvalYes !== null || eligibleCappers !== null || policy !== null) && (
       typeof approvalYes !== 'number' || !Number.isInteger(approvalYes)
       || typeof eligibleCappers !== 'number' || !Number.isInteger(eligibleCappers) || approvalYes > eligibleCappers
@@ -55,6 +55,10 @@ function parsePicks(value: unknown): CurrentPick[] {
           || typeof opposed !== 'number' || !Number.isInteger(opposed) || opposed < 0 || opposed >= approvalYes
           || typeof passed !== 'number' || !Number.isInteger(passed) || passed < 0
           || approvalYes + opposed + passed > eligibleCappers || row.units !== Math.min(approvalYes - 1, 3)
+        : policy === 'slip-v3'
+          ? ![0, 1].includes(eligibleCappers) || approvalYes !== eligibleCappers
+            || opposed !== 0 || passed !== 0 || row.units < 1 || row.units > 3
+            || Math.abs(row.units * 4 - Math.round(row.units * 4)) > 1e-8
         : policy !== 'roster-v1' || ![3, 4, 5].includes(eligibleCappers)
           || approvalYes <= Math.floor(eligibleCappers / 2)
           || row.units !== (eligibleCappers === 3 ? approvalYes : approvalYes - eligibleCappers + 3))
@@ -169,7 +173,9 @@ export default function CurrentPicksFeed({ capper }: { capper?: string }) {
                 pick.approval_yes === pick.eligible_cappers ? ' | Unanimous team approval'
                   : pick.approval_no === 0 && pick.approval_pass === 0 ? ' | Unanimous among respondents' : ''
               }`
-              : `Team approval: ${pick.approval_yes} of ${pick.eligible_cappers} cappers | Official stake: ${pick.units}u`}
+              : pick.approval_policy === 'slip-v3'
+                ? `${pick.eligible_cappers === 1 ? 'One capper approved' : 'No peer approval required'} | Author-selected stake: ${pick.units}u`
+                : `Team approval: ${pick.approval_yes} of ${pick.eligible_cappers} cappers | Official stake: ${pick.units}u`}
           </p>}
           <p className="current-pick-time">Published <time dateTime={pick.created_at}>{new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/New_York' }).format(new Date(pick.created_at))}</time> ET</p>
           {pick.analysis.trim() && <details className="current-pick-insight">

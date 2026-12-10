@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import math
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
 
 MAX_CAPPER_UNITS = 3
-MAX_FREE_PLAY_UNITS = 1
+MIN_OFFICIAL_UNITS = Decimal("1")
+UNIT_INCREMENT = Decimal("0.25")
+MAX_FREE_PLAY_UNITS = Decimal("1.5")
 
 
 class PlayService:
@@ -26,17 +28,73 @@ class PlayService:
 
     @staticmethod
     def combine_american_odds(odds_values: list[int]) -> int:
+        decimal_total = PlayService.combined_decimal_odds(odds_values)
+        if decimal_total >= 2:
+            return int(((decimal_total - 1) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        return -int((Decimal(100) / (decimal_total - 1)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+    @staticmethod
+    def combined_decimal_odds(odds_values: list[int]) -> Decimal:
         if not odds_values or any(int(odds) == 0 for odds in odds_values):
             raise ValueError("Each leg must have non-zero odds.")
+        total = Decimal(1)
+        for value in odds_values:
+            odds = int(value)
+            total *= (
+                Decimal(100 + odds) / Decimal(100)
+                if odds > 0 else
+                Decimal(100 + abs(odds)) / Decimal(abs(odds))
+            )
+        return total
 
-        decimal_total = 1.0
-        for odds in odds_values:
-            odds_int = int(odds)
-            decimal_total *= 1 + (odds_int / 100 if odds_int > 0 else 100 / abs(odds_int))
+    @staticmethod
+    def validate_official_odds(odds_values: list[int]) -> str | None:
+        if not 1 <= len(odds_values) <= 3 or any(int(value) == 0 for value in odds_values):
+            return "Official picks must have 1–3 legs with non-zero odds."
+        if len(odds_values) == 1:
+            odds = int(odds_values[0])
+            if odds > 350:
+                return "Singles must be +350 or lower; negative odds have no lower limit."
+            return None
 
-        if decimal_total >= 2:
-            return round((decimal_total - 1) * 100)
-        return round(-100 / (decimal_total - 1))
+        combined = PlayService.combined_decimal_odds(odds_values)
+        maximum_return = Decimal(6)
+        if len(odds_values) == 2 and combined > maximum_return:
+            return "Two-leg parlays must have combined odds of +500 or lower."
+        if len(odds_values) == 3 and combined >= maximum_return:
+            return "Three-leg parlays must have combined odds below +500."
+        return None
+
+    @staticmethod
+    def validate_official_entry_odds(legs: int, odds: int) -> str | None:
+        if not 1 <= legs <= 3 or odds == 0:
+            return "Official picks must have 1–3 legs with non-zero odds."
+        if legs == 1:
+            if odds > 350:
+                return "Singles must be +350 or lower; negative odds have no lower limit."
+            return None
+        decimal_return = (
+            Decimal(1) + Decimal(odds) / Decimal(100)
+            if odds > 0 else
+            Decimal(1) + Decimal(100) / Decimal(abs(odds))
+        )
+        if legs == 2 and decimal_return > Decimal(6):
+            return "Two-leg parlays must have combined odds of +500 or lower."
+        if legs == 3 and decimal_return >= Decimal(6):
+            return "Three-leg parlays must have combined odds below +500."
+        return None
+
+    @staticmethod
+    def validate_official_units(units: Any) -> str | None:
+        try:
+            value = Decimal(str(units))
+        except (InvalidOperation, TypeError, ValueError):
+            return "Official stake must be between 1u and 3u in 0.25u increments."
+        if not value.is_finite() or not MIN_OFFICIAL_UNITS <= value <= Decimal(MAX_CAPPER_UNITS):
+            return "Official stake must be between 1u and 3u in 0.25u increments."
+        if value % UNIT_INCREMENT:
+            return "Official stake must use 0.25u increments."
+        return None
 
     @staticmethod
     def validate_play(units: Any, legs: Any, odds: Any) -> dict[str, str] | None:
@@ -80,10 +138,14 @@ class PlayService:
 
     @staticmethod
     def validate_free_play_units(units: Any) -> str | None:
-        if error := PlayService.validate_capper_units(units):
-            return error
-        if float(units) <= 0 or float(units) > MAX_FREE_PLAY_UNITS:
+        try:
+            value = Decimal(str(units))
+        except (InvalidOperation, TypeError, ValueError):
+            return "Free Play stake must be above 0u and no more than 1.5u in 0.25u increments."
+        if not value.is_finite() or value <= 0 or value > MAX_FREE_PLAY_UNITS:
             return f"Free Play units must be greater than zero and at most {MAX_FREE_PLAY_UNITS}u."
+        if value % UNIT_INCREMENT:
+            return "Free Play stake must use 0.25u increments."
         return None
 
     @staticmethod
@@ -95,23 +157,26 @@ class PlayService:
         if text[-1:] in {"x", "X", "\u00d7"} and len(text) > 1:
             # Sleeper shows a payout multiplier (total return per 1 staked), e.g. 1.99x.
             try:
-                multiplier = float(text[:-1])
-            except ValueError as exc:
+                multiplier = Decimal(text[:-1])
+            except InvalidOperation as exc:
                 raise ValueError("Odds must be an integer like -110 or +164, or a multiplier like 1.99x") from exc
-            if multiplier <= 1:
+            if not multiplier.is_finite() or multiplier <= 1:
                 raise ValueError("A multiplier must be greater than 1.00x.")
             profit = multiplier - 1
-            return round(profit * 100) if profit >= 1 else -round(100 / profit)
+            rounded = (profit * 100 if profit >= 1 else 100 / profit).quantize(
+                Decimal("1"), rounding=ROUND_HALF_UP,
+            )
+            return int(rounded) if profit >= 1 else -int(rounded)
         if not text:
             raise ValueError("Odds cannot be empty.")
         if text.startswith("+"):
             text = text[1:]
         try:
             if "." in text:
-                decimal_odds = float(text)
-                if decimal_odds <= 1:
+                decimal_odds = Decimal(text)
+                if not decimal_odds.is_finite() or decimal_odds <= 1:
                     raise ValueError
-                return round((decimal_odds - 1) * 100)
+                return int(((decimal_odds - 1) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
             return int(text)
         except ValueError as exc:
             raise ValueError("Odds must be an integer like -110 or +164") from exc

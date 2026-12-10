@@ -8,6 +8,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from io import BytesIO
 
 import discord
@@ -21,7 +22,7 @@ from src.config import (
 )
 from src.interaction_views import PreparedModalView
 from src.forum_health import CheckedForum
-from src.services.ballot_vote_service import approval_text, tail_rating
+from src.services.ballot_vote_service import OBJECTIVE_POLICY_VERSION, approval_text, tail_rating
 from src.services.image_play_service import ImagePlayService
 from src.services.official_play_service import OfficialPlayService
 from src.services.play_service import MAX_FREE_PLAY_UNITS, PlayService
@@ -29,7 +30,8 @@ from src.services.photo_service import accepted_photo, sanitize_photo
 from src.services.supabase_service import supabase_service
 from src.capper_review_records import ReviewRecords
 from src.services.slip_review_service import (
-    SlipReviewStore, confirmed_legs, friendly_time, parse_cutoff, parse_event_start, response_choices, review_time,
+    SlipReviewStore, confirmed_entry_payout, confirmed_legs, friendly_time, parse_cutoff,
+    parse_event_start, response_choices, review_time,
 )
 
 logger = logging.getLogger("official_play_bot")
@@ -38,34 +40,38 @@ ACKNOWLEDGEMENT_THREAD_ID = 1565183972244201622
 ACKNOWLEDGEMENT_EMOJI = "\N{HANDSHAKE}"
 SUBMISSION_NOTICE = (
     "Before submitting a capper slip\n\n"
-    f"React to this notice with {ACKNOWLEDGEMENT_EMOJI} BEFORE creating a ballot post. "
-    "Posts submitted without this acknowledgement are deleted; the bot DMs you the link. "
-    "Then submit a fresh post.\n\n"
-    "ONLY this READ FIRST rules thread is read-only. React here to acknowledge; do not reply here. "
-    "All separate ballot posts allow replies and discussion. Create your own ballot post for your slip.\n\n"
-    "Title = the teams or players on your slip. Examples: Lakers vs Celtics; Musetti vs Struff; "
-    "for multiple games: NBA 3-leg parlay. No special title format is required.\n"
-    "Attach one static JPEG, PNG or WebP slip image (10 MB maximum), then press Post. "
-    "The message/body can be blank when the image is attached. The bot asks you to confirm details and times AFTER posting.\n"
-    "Crop/redact names, account IDs, balances and barcodes BEFORE uploading; metadata removal cannot hide visible details.\n\n"
-    "Submitting requests OpenAI image/text extraction and private review (inference, not training). "
-    "Check extracted details before confirming. Confirmation, voting and discussion stay in your post.\n\n"
-    "Reviews and Free Plays have no daily count limit. Each capper may post three team plays daily (Eastern); "
-    "extra qualifying reviews become Free Plays capped at 1u. "
-    "Unqualified slips become tracked Free Plays, not official picks. "
-    "They post automatically at the supplied stake up to 1u, or 1u if no valid stake was supplied. "
-    "At 3 AM Eastern, completed reviews are copied to the private owner/bot records forum before deletion here. "
-    "Screenshots and detailed submission archives are removed 365 days after review and bet resolution; "
-    "unresolved reviews/bets remain protected. Capper, bet, approval and result summaries remain for statistics. "
-    "Discord and processors handle data under their own policies; this does not erase their backups or other people's copies.\n\n"
+    f"React with {ACKNOWLEDGEMENT_EMOJI} BEFORE posting. Unacknowledged posts are deleted; "
+    "the bot DMs you this link. Acknowledge, then submit a fresh post. Use a separate ballot post for each slip; "
+    "this READ FIRST thread is read-only. Replies and discussion are enabled.\n\n"
+    "Title with teams or players (e.g. Lakers-Celtics). "
+    "Attach one static JPEG, PNG or WebP image (max 10 MB); the body may be blank. Confirm details and times "
+    "after posting. Crop/redact names, account IDs, balances and barcodes before uploading.\n\n"
+    "Images are sent to OpenAI for extraction (inference, not training); verify extracted details. "
+    "Completed reviews are copied to private owner records at 3 AM Eastern, then deleted here. "
+    "Archives are removed 365 days after bet resolution; unresolved records remain protected. "
+    "Discord and processor backups or other people's copies may persist.\n\n"
+    "The author chooses an official stake from 1u to 3u in 0.25u steps. Official picks are singles "
+    "(negative odds or up to +350), 2-leg parlays up to +500, or 3-leg parlays below +500, submitted "
+    "before the earliest event starts. The first three official picks authored per Eastern day need no "
+    "peer approval; each additional pick needs one other active capper's approval. A randomly selected daily "
+    "lead capper gets one extra approval-free slot, but still must meet every objective rule. "
+    "Tailing is optional and is never recorded. Each capper's record includes only their own authored picks; "
+    "the team total counts each official pick once at the author's stake. "
+    "Nonqualifying plays are not posted automatically; the author may opt in to Free Plays above 0u and up to 1.5u "
+    "in 0.25u steps. "
+    "Variable or tiered DFS payouts are not priced from their headline multiplier; only a clearly confirmed "
+    "fixed whole-entry payout is converted to odds. "
+    "Capper, bet, approval and result summaries remain for statistics.\n\n"
     "For access, corrections or deletion requests, contact the server owner or support@playmakersportsanalytics.com."
 )
 
 
-def review_view(message_id: int, *, draft: bool = False) -> discord.ui.View:
+def review_view(message_id: int, *, draft: bool = False, approval: bool = False, free_play: bool = False) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
     for action, label, style in (
-        [("confirm", "Confirm details + set cutoff", discord.ButtonStyle.primary)] if draft else []
+        [("confirm", "Confirm play details", discord.ButtonStyle.primary)] if draft else []
+    ) + ([("approve", "Approve official play", discord.ButtonStyle.success)] if approval else []) + (
+        [("freeplay", "Opt in to Free Play", discord.ButtonStyle.secondary)] if free_play else []
     ) + [("cancel", "Cancel (author only)", discord.ButtonStyle.danger)]:
         view.add_item(discord.ui.Button(
             label=label, style=style, custom_id=f"pm:sr:{message_id}:{action}",
@@ -80,11 +86,60 @@ def review_embed(row: dict) -> discord.Embed:
     embed.description = "\n".join(
         f"{index}. {discord.utils.escape_markdown(leg['selection'])} "
         f"({int(leg['odds']):+d})" if leg.get("odds") else
-        f"{index}. {discord.utils.escape_markdown(leg['selection'])} (odds needed)"
+        f"{index}. {discord.utils.escape_markdown(leg['selection'])} "
+        f"({'included in whole-entry payout' if (parsed.get('entry_payout') or {}).get('type') == 'fixed' else 'odds needed'})"
         for index, leg in enumerate(parsed["legs"], 1)
     )[:4096]
     if row["review"].get("image_filename"):
         embed.set_image(url=f"attachment://{row['review']['image_filename']}")
+    if row.get("policy_version") == "slip-v3":
+        decision = row.get("decision") or {}
+        embed.add_field(
+            name="Author-selected stake" if row.get("event_starts_at") else "Stake shown on slip (unconfirmed)",
+            value=f"{float(parsed.get('units', 0)):g}u | Each capper records only plays they author",
+            inline=False,
+        )
+        if not row.get("event_starts_at"):
+            embed.add_field(
+                name="Awaiting author confirmation",
+                value="Confirm your stake and odds/payout, and verify the earliest event start. Tailing is optional.",
+                inline=False,
+            )
+        if (parsed.get("entry_payout") or {}).get("type") == "fixed":
+            payout = parsed["entry_payout"]
+            embed.add_field(
+                name="Fixed whole-entry payout",
+                value=f"{payout['multiplier']}x total return ({payout['american_odds']:+d}); no per-leg odds inferred.",
+                inline=False,
+            )
+        if row.get("event_starts_at"):
+            start = review_time(row["event_starts_at"])
+            embed.add_field(name="Earliest event", value=f"<t:{int(start.timestamp())}:F>", inline=False)
+            if decision.get("lead_id"):
+                embed.add_field(
+                    name="Daily lead",
+                    value=f"<@{decision['lead_id']}> (one extra official slot without peer approval)",
+                    inline=False,
+                )
+        if decision.get("approval_required"):
+            embed.add_field(
+                name="Peer approval required",
+                value="One other active capper must approve before the earliest event starts.",
+                inline=False,
+            )
+        elif decision.get("outcome") == "rejected":
+            embed.add_field(
+                name="Not official",
+                value=str(decision.get("eligibility_reason") or "This play does not meet the official rules."),
+                inline=False,
+            )
+        elif row.get("event_starts_at") and decision.get("outcome") != "rejected":
+            embed.add_field(
+                name="Official status",
+                value="Determined by the posted rules, not by votes. Tail reactions are optional and are not recorded.",
+                inline=False,
+            )
+        return embed
     if not row.get("cutoff_at"):
         embed.add_field(
             name="Awaiting author confirmation",
@@ -126,7 +181,7 @@ def review_embed(row: dict) -> discord.Embed:
     return embed
 
 
-class SlipConfirmation(discord.ui.Modal, title="Confirm slip and set voting cutoff"):
+class SlipConfirmation(discord.ui.Modal, title="Confirm your play"):
     def __init__(self, cog: CapperSlipReviews, row: dict) -> None:
         super().__init__(timeout=600)
         self.cog, self.row = cog, row
@@ -147,22 +202,31 @@ class SlipConfirmation(discord.ui.Modal, title="Confirm slip and set voting cuto
             except ValueError:
                 logger.info("slip_reader_start_requires_confirmation message=%s", row["message_id"])
         self.start = discord.ui.TextInput(
-            label="When does the first game start? (Eastern)",
+            label="When does the earliest event start? (Eastern)",
             placeholder="Tonight 7:30 PM  |  Sat 1pm  |  Oct 22 8:15 PM", default=default_start, max_length=40,
         )
-        self.cutoff = discord.ui.TextInput(
-            label="Voting closes (optional)",
-            placeholder="Blank = 10 min before start  |  30 min before  |  6:45 PM",
-            required=False, max_length=40,
+        self.units = discord.ui.TextInput(
+            label="Your official stake (1-3u, in 0.25u steps)",
+            placeholder="For example: 1.5",
+            default=str(row["review"]["parsed"].get("units") or ""),
+            max_length=6,
         )
-        for item in (self.legs, self.start, self.cutoff):
+        payout = (row["review"]["parsed"].get("entry_payout") or {}).get("multiplier")
+        self.entry_payout = discord.ui.TextInput(
+            label="Fixed whole-entry multiplier (optional)",
+            placeholder="Use only a fixed total-return payout, e.g. 3x",
+            default=f"{payout}x" if payout else "",
+            required=False, max_length=20,
+        )
+        for item in (self.legs, self.start, self.units, self.entry_payout):
             self.add_item(item)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
         try:
             await self.cog.confirm(
-                interaction, int(self.row["message_id"]), str(self.legs), str(self.start), str(self.cutoff),
+                interaction, int(self.row["message_id"]), str(self.legs), str(self.start),
+                str(self.units), str(self.entry_payout),
             )
         except Exception as exc:
             logger.exception("slip_confirmation_failed message=%s", self.row["message_id"])
@@ -208,6 +272,40 @@ class FreePlayUnitsModal(discord.ui.Modal, title="Choose Free Play units"):
                 f"Posted as regular Free Play #{play_id}: {message.jump_url}",
                 ephemeral=True,
             )
+
+
+class FreePlayOptInModal(discord.ui.Modal, title="Opt in to a Free Play"):
+    def __init__(self, cog: CapperSlipReviews, ballot_id: int) -> None:
+        super().__init__(timeout=300)
+        self.cog, self.ballot_id = cog, ballot_id
+        self.units = discord.ui.TextInput(
+            label="Stake (above 0, max 1.5u, 0.25u steps)",
+            placeholder="For example: 0.75 or 1.5",
+            min_length=1,
+            max_length=6,
+        )
+        self.add_item(self.units)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        try:
+            message, play_id = await self.cog.submit_v3_free_play(
+                interaction, self.ballot_id, str(self.units),
+            )
+        except ValueError as exc:
+            await interaction.followup.send(str(exc)[:700], ephemeral=True)
+        except Exception as exc:
+            logger.exception("slip_v3_free_play_failed ballot=%s", self.ballot_id)
+            await self.cog.publisher.staff_alert(
+                f"slip_v3_free_play:{self.ballot_id}",
+                f"Opted-in Free Play {self.ballot_id} needs reconciliation: {str(exc)[:800]}",
+            )
+            await interaction.followup.send(
+                "The Free Play could not be posted automatically. Staff have been alerted; please don't submit again.",
+                ephemeral=True,
+            )
+        else:
+            await interaction.followup.send(f"Posted as Free Play #{play_id}: {message.jump_url}", ephemeral=True)
 
 
 class CapperSlipReviews(commands.Cog):
@@ -1056,14 +1154,14 @@ class CapperSlipReviews(commands.Cog):
             )
             review["parsed"] = parsed
             await asyncio.to_thread(self.store.update_review, message.id, review=review)
-            row = {"message_id": str(message.id), "review": review}
+            row = {"message_id": str(message.id), "policy_version": "slip-v3", "review": review}
             file = discord.File(
                 BytesIO(base64.b64decode(review["slip_base64"], validate=True)), filename=review["image_filename"],
             )
             try:
                 async with self.lock:
                     prompt = await message.channel.send(
-                        f"<@{message.author.id}>, confirm [your slip]({message.jump_url}) and set its cutoff.\n"
+                        f"<@{message.author.id}>, confirm [your slip]({message.jump_url}), your stake and event start.\n"
                         "OpenAI reads this slip for inference, not model training by this bot. "
                         "Crop names, account IDs, balances and barcodes before submitting. Private review evidence "
                         "expires 365 days after review and bet resolution; bet/result summaries remain. "
@@ -1084,7 +1182,10 @@ class CapperSlipReviews(commands.Cog):
         finally:
             self.intake_ids.discard(message.id)
 
-    async def confirm(self, interaction, message_id: int, legs_text: str, start_text: str, cutoff_text: str) -> None:
+    async def confirm(
+        self, interaction, message_id: int, legs_text: str, start_text: str,
+        units_text: str, entry_payout_text: str,
+    ) -> None:
         async with self.review_lock(message_id):
             if self.publisher.get_testing() or interaction.guild_id != GUILD_ID:
                 raise ValueError("Slip reviews are unavailable here or in testing mode.")
@@ -1092,38 +1193,45 @@ class CapperSlipReviews(commands.Cog):
             self.check_review_channel(interaction.channel_id, row)
             if str(interaction.user.id) != row["review"]["author_id"] or not self.publisher.is_tracked_operator(interaction.user):
                 raise ValueError("Only the capper who submitted the slip can confirm it.")
-            if row["state"] != "pending" or row["cutoff_at"] is not None:
+            if row["state"] != "pending" or row.get("event_starts_at") is not None:
                 raise ValueError("This slip has already been confirmed or closed.")
             start = parse_event_start(start_text)
-            cutoff = parse_cutoff(cutoff_text, start)
-            if not datetime.now(timezone.utc) < cutoff < start:
-                raise ValueError(
-                    "Voting has to close before the first game starts, and after right now. "
-                    "Check the start time, or set voting to close sooner (for example '5 min before')."
-                )
+            if start <= datetime.now(timezone.utc):
+                raise ValueError("The earliest event must still be in the future when you confirm the play.")
+            if error := PlayService.validate_official_units(units_text):
+                raise ValueError(error)
             channel = await self.channel(row)
             if not await self.valid_source(channel, row):
                 raise ValueError("The original slip was edited or deleted. Submit a fresh slip.")
             parsed = {**row["review"]["parsed"]}
-            parsed["legs"] = confirmed_legs(legs_text, parsed["legs"])
-            if len(parsed["legs"]) > 2:
-                raise ValueError(
-                    "Slips with 3 or more legs can never become official picks. Resubmit with at most 2 legs, "
-                    "or cancel this review and post it as a personal Free Play (1u maximum) tomorrow."
+            parsed["legs"] = confirmed_legs(legs_text, parsed["legs"], allow_missing_odds=True)
+            parsed["entry_payout"] = confirmed_entry_payout(entry_payout_text, parsed, parsed["legs"])
+            parsed["units"] = float(Decimal(units_text))
+            if parsed["entry_payout"]:
+                parsed["combined_odds"] = parsed["entry_payout"]["american_odds"]
+                parsed["official_rule_error"] = PlayService.validate_official_odds([
+                    parsed["entry_payout"]["american_odds"],
+                ]) if len(parsed["legs"]) == 1 else PlayService.validate_official_entry_odds(
+                    len(parsed["legs"]), parsed["entry_payout"]["american_odds"],
                 )
+            else:
+                odds_values = [int(leg["odds"]) for leg in parsed["legs"]]
+                parsed["combined_odds"] = PlayService.combine_american_odds(odds_values)
+                parsed["official_rule_error"] = PlayService.validate_official_odds(odds_values)
             roster = await self.publisher.tracked_operators()
             if roster is None or len(roster) < 2 or interaction.user.id not in roster:
                 raise ValueError("Cannot verify an eligible roster containing you and another capper.")
-            await asyncio.to_thread(self.store.open, message_id, interaction.user.id, roster, parsed, start, cutoff)
+            await asyncio.to_thread(self.store.open_v3, message_id, interaction.user.id, roster, parsed, start)
             try:
                 row = await asyncio.to_thread(self.store.get, message_id)
                 prompt = await channel.fetch_message(int(row["review_message_id"]))
-                await self.edit_prompt(channel, prompt, embed=review_embed(row), view=review_view(message_id))
-                await prompt.clear_reactions()
-                await prompt.add_reaction(TAIL)
+                await self.edit_prompt(
+                    channel, prompt, embed=review_embed(row),
+                    view=review_view(message_id, approval=bool((row.get("decision") or {}).get("approval_required"))),
+                )
                 await channel.send(
-                    f"<@&{TRACKER_ROLE_ID}> [Slip review is open]({prompt.jump_url}). "
-                    f"Author-set cutoff: <t:{int(cutoff.timestamp())}:F>. React {TAIL} to tail this slip.",
+                    f"<@&{TRACKER_ROLE_ID}> [Play review]({prompt.jump_url}). "
+                    f"Author-selected stake: {parsed['units']:g}u. Tailing is optional and is never recorded.",
                     allowed_mentions=discord.AllowedMentions(
                         everyone=False, users=False, roles=[discord.Object(id=TRACKER_ROLE_ID)],
                     ),
@@ -1131,7 +1239,11 @@ class CapperSlipReviews(commands.Cog):
             except Exception as exc:
                 await self.fail(message_id, str(exc))
                 raise
-            await interaction.followup.send("Review opened. Your tail is recorded and your cutoff is locked.", ephemeral=True)
+            await interaction.followup.send(
+                "Play submitted. Official status is determined by the rules; tailing is optional and silent.",
+                ephemeral=True,
+            )
+            await self.evaluate(channel, row)
 
     async def evaluate(self, channel, row: dict) -> None:
         message_id = int(row["message_id"])
@@ -1142,6 +1254,9 @@ class CapperSlipReviews(commands.Cog):
             return
         if not row.get("review_message_id") or not row["review"].get("parsed"):
             await self.fail(message_id, "Slip intake was interrupted before its confirmation controls were saved.")
+            return
+        if row.get("policy_version") == "slip-v3":
+            await self.evaluate_v3(channel, row)
             return
         prompt = await channel.fetch_message(int(row["review_message_id"]))
         if not row.get("cutoff_at"):
@@ -1239,6 +1354,73 @@ class CapperSlipReviews(commands.Cog):
             embed.title = "Review closed - official pick published"
             embed.add_field(name="Final decision", value=approval_text(decision, decision["units"]), inline=False)
             await self.edit_prompt(channel, prompt, embed=embed)
+
+    async def evaluate_v3(self, channel, row: dict) -> None:
+        message_id = int(row["message_id"])
+        if not row.get("event_starts_at"):
+            return
+        prompt = await channel.fetch_message(int(row["review_message_id"]))
+        decision = await asyncio.to_thread(self.store.finalize_v3, message_id)
+        if decision is None:
+            row = await asyncio.to_thread(self.store.get, message_id)
+            approval_needed = bool((row.get("decision") or {}).get("approval_required"))
+            await self.edit_prompt(
+                channel, prompt, embed=review_embed(row),
+                view=review_view(message_id, approval=approval_needed),
+            )
+            return
+        row = await asyncio.to_thread(self.store.get, message_id)
+        embed = review_embed(row)
+        if decision.get("outcome") == "rejected":
+            embed.title = "Not an official pick"
+            free_play = (
+                decision.get("free_play_eligible") is True
+                and datetime.now(timezone.utc) < review_time(row["event_starts_at"])
+            )
+            if free_play:
+                embed.add_field(
+                    name="Optional Free Play",
+                    value=f"This was not posted. You may opt in separately at your chosen stake, up to {MAX_FREE_PLAY_UNITS:g}u.",
+                    inline=False,
+                )
+            await self.edit_prompt(
+                channel, prompt, embed=embed,
+                view=review_view(message_id, free_play=free_play),
+            )
+            return
+        if decision.get("outcome") == "expired":
+            embed.title = "Review closed - event started"
+            await self.edit_prompt(channel, prompt, embed=embed, view=None)
+            return
+        if decision.get("outcome") != "processing":
+            raise RuntimeError("The objective review returned an unknown final outcome.")
+        embed.title = "Rules met - publishing official pick"
+        await self.edit_prompt(channel, prompt, embed=embed, view=None)
+        source = await channel.fetch_message(message_id)
+        payload = await self.publisher.publish_approved(
+            source, row["review"]["parsed"], decision,
+            slip=base64.b64decode(row["review"]["slip_base64"], validate=True),
+        )
+        try:
+            await self.request_insight(int(payload["play_id"]))
+        except Exception as exc:
+            logger.exception("official_insight_request_failed play=%s", payload["play_id"])
+            await self.publisher.staff_alert(
+                f"official_insight:{payload['play_id']}",
+                f"Official Play #{payload['play_id']} was published, but its original capper's "
+                f"justification request failed: {str(exc)[:1000]}. "
+                "Reconcile the team-discussion prompt before using /request_insights. Do not republish the pick.",
+            )
+        embed.title = "Official pick published"
+        embed.add_field(
+            name="Final decision",
+            value=(
+                f"Objective rules met | Author-selected stake: {decision['units']:g}u"
+                + (" | One capper approved" if decision.get("approval_required") else " | No peer approval required")
+            ),
+            inline=False,
+        )
+        await self.edit_prompt(channel, prompt, embed=embed, view=None)
 
     @staticmethod
     def capper_units_error(row: dict) -> str | None:
@@ -1434,12 +1616,20 @@ class CapperSlipReviews(commands.Cog):
         review = row["review"]
         parsed = review["parsed"]
         raw_units = parsed.get("units")
-        if PlayService.validate_capper_units(raw_units) or float(raw_units) <= 0:
+        if row.get("policy_version") == "slip-v3":
+            error = PlayService.validate_free_play_units(raw_units)
+            if error:
+                raise ValueError(error)
+            units = float(raw_units)
+        elif PlayService.validate_capper_units(raw_units) or float(raw_units) <= 0:
             logger.info("free_play_default_units ballot=%s", row["message_id"])
-            units = MAX_FREE_PLAY_UNITS
+            units = 1
         else:
-            units = min(float(raw_units), MAX_FREE_PLAY_UNITS)
+            units = min(float(raw_units), 1)
         legs = parsed["legs"]
+        odds = int(parsed["combined_odds"]) if parsed.get("entry_payout") else PlayService.combine_american_odds(
+            [int(leg["odds"]) for leg in legs],
+        )
         author = guild.get_member(int(review["author_id"]))
         if author is None:
             author = await guild.fetch_member(int(review["author_id"]))
@@ -1449,15 +1639,24 @@ class CapperSlipReviews(commands.Cog):
             username=author.display_name,
             units=units,
             legs=len(legs),
-            odds=PlayService.combine_american_odds([int(leg["odds"]) for leg in legs]),
+            odds=odds,
             play_text="\n".join(
-                f"Leg {index}: {leg['selection']} ({int(leg['odds']):+d})"
-                for index, leg in enumerate(legs, start=1)
+                ([f"Fixed whole-entry payout: {parsed['entry_payout']['multiplier']}x"]
+                 if parsed.get("entry_payout") else [])
+                + [
+                    f"Leg {index}: {leg['selection']}"
+                    + (f" ({int(leg['odds']):+d})" if leg.get("odds") is not None else "")
+                    for index, leg in enumerate(legs, start=1)
+                ]
             ),
             team_name=parsed.get("team_name"),
             leg_records=legs,
             tracking_scope="capper",
             ballot_message_id=str(row["message_id"]),
+            entry_payout=parsed.get("entry_payout"),
+            free_play_policy_version=(
+                OBJECTIVE_POLICY_VERSION if row.get("policy_version") == OBJECTIVE_POLICY_VERSION else None
+            ),
         )
         if payload.get("error"):
             raise ValueError(payload["error"])
@@ -1468,6 +1667,44 @@ class CapperSlipReviews(commands.Cog):
         )
         await asyncio.to_thread(self.publisher.official.attach_message_id, payload["play_id"], message.id)
         return message, int(payload["play_id"])
+
+    async def submit_v3_free_play(
+        self, interaction: discord.Interaction, message_id: int, units_text: str,
+    ) -> tuple[discord.Message, int]:
+        if interaction.guild_id != GUILD_ID or self.publisher.get_testing():
+            raise ValueError("Free Play opt-in is unavailable here or in testing mode.")
+        if error := PlayService.validate_free_play_units(units_text):
+            raise ValueError(error)
+        units = Decimal(units_text)
+        async with self.review_lock(message_id):
+            row = await asyncio.to_thread(self.store.get, message_id)
+            self.check_review_channel(interaction.channel_id, row)
+            if (
+                row.get("policy_version") != "slip-v3"
+                or row.get("state") != "rejected"
+                or (row.get("decision") or {}).get("outcome") != "rejected"
+                or str(interaction.user.id) != row["review"]["author_id"]
+                or not self.publisher.is_tracked_operator(interaction.user)
+                or not row.get("event_starts_at")
+                or datetime.now(timezone.utc) >= review_time(row["event_starts_at"])
+            ):
+                raise ValueError("This play is not eligible for Free Play opt-in.")
+            channel = await self.channel(row)
+            if not await self.valid_source(channel, row):
+                raise ValueError("The original slip was edited or deleted; no Free Play was posted.")
+            if FREE_PLAYS_CHANNEL_ID is None:
+                raise ValueError("The Free Plays channel is not configured; no play was posted.")
+            if not await asyncio.to_thread(
+                self.store.opt_in_v3_free_play, message_id, interaction.user.id, FREE_PLAYS_CHANNEL_ID, units,
+            ):
+                raise ValueError("Free Play opt-in was not saved; check the review status and try again.")
+            row = await asyncio.to_thread(self.store.get, message_id)
+            message, play_id = await self.publish_personal_free_play(interaction.guild, row)
+            if not await asyncio.to_thread(
+                self.store.complete_personal_free_play, message_id, message.channel.id, message.id, play_id,
+            ):
+                raise RuntimeError("The published Free Play could not be linked to its review.")
+            return message, play_id
 
     async def reaction(self, payload, *, added: bool) -> None:
         if self.publisher.get_testing():
@@ -1484,6 +1721,7 @@ class CapperSlipReviews(commands.Cog):
         try:
             rows = await asyncio.to_thread(self.store.pending)
             row = next((item for item in rows if item["review_message_id"] == str(payload.message_id)
+                        and item.get("policy_version") == "slip-v2"
                         and self.source_channel_id(item) == payload.channel_id), None)
             if row is None:
                 return
@@ -1504,7 +1742,7 @@ class CapperSlipReviews(commands.Cog):
                 await self.publisher.staff_alert("slip_reaction", f"Slip response could not be processed: {str(exc)[:1500]}")
 
     async def reconcile_reactions(self, channel, row: dict) -> None:
-        if not row.get("cutoff_at"):
+        if row.get("policy_version") != "slip-v2" or not row.get("cutoff_at"):
             return
         if review_time(row["cutoff_at"]) <= datetime.now(timezone.utc):
             await self.fail(int(row["message_id"]), "Reaction availability was interrupted across the voting cutoff.")
@@ -1541,7 +1779,8 @@ class CapperSlipReviews(commands.Cog):
         row = None
         try:
             for row in await asyncio.to_thread(self.store.pending):
-                if (row["review_message_id"] == str(payload.message_id) and row.get("cutoff_at")
+                if (row.get("policy_version") == "slip-v2"
+                        and row["review_message_id"] == str(payload.message_id) and row.get("cutoff_at")
                         and self.source_channel_id(row) == payload.channel_id):
                     async with self.review_lock(int(row["message_id"])):
                         await self.reconcile_reactions(await self.channel(row), row)
@@ -1579,22 +1818,38 @@ class CapperSlipReviews(commands.Cog):
         if not custom_id.startswith("pm:sr:"):
             return
         try:
-            match = re.fullmatch(r"pm:sr:(\d{1,20}):(confirm|cancel)", custom_id)
+            match = re.fullmatch(r"pm:sr:(\d{1,20}):(confirm|approve|freeplay|cancel)", custom_id)
             if (
                 match is None or interaction.guild_id != GUILD_ID
                 or interaction.user.bot or self.publisher.get_testing()
             ):
                 raise ValueError("This review control is not available here.")
-            await interaction.response.defer(ephemeral=True)
             message_id, action = int(match[1]), match[2]
+            if action != "freeplay":
+                await interaction.response.defer(ephemeral=True)
             row = await asyncio.to_thread(self.store.get, message_id)
             self.check_review_channel(interaction.channel_id, row)
             if interaction.message is None or str(interaction.message.id) != row["review_message_id"]:
                 raise ValueError("This control does not belong to the saved review.")
+            if action == "freeplay":
+                if (
+                    row.get("policy_version") != "slip-v3" or row.get("state") != "rejected"
+                    or (row.get("decision") or {}).get("outcome") != "rejected"
+                    or str(interaction.user.id) != row["review"]["author_id"]
+                    or not self.publisher.is_tracked_operator(interaction.user)
+                    or not row.get("event_starts_at")
+                    or datetime.now(timezone.utc) >= review_time(row["event_starts_at"])
+                ):
+                    raise ValueError("Only the author may opt in to an eligible Free Play before the event starts.")
+                await interaction.response.send_modal(FreePlayOptInModal(self, message_id))
+                return
             if row["state"] != "pending":
                 raise ValueError("This review is already closed.")
             if action == "confirm":
-                if str(interaction.user.id) != row["review"]["author_id"] or row["cutoff_at"] is not None:
+                if (
+                    str(interaction.user.id) != row["review"]["author_id"]
+                    or row.get("event_starts_at") is not None
+                ):
                     raise ValueError("Only the author can confirm an unopened review.")
                 await interaction.followup.send(
                     "Your confirmation form is ready. This button expires in 3 minutes.",
@@ -1606,6 +1861,23 @@ class CapperSlipReviews(commands.Cog):
                 row = await asyncio.to_thread(self.store.get, message_id)
                 if row["state"] != "pending":
                     raise ValueError("This review is already closed.")
+                if action == "approve":
+                    if (
+                        row.get("policy_version") != "slip-v3"
+                        or str(interaction.user.id) == row["review"]["author_id"]
+                        or str(interaction.user.id) not in set(row.get("eligible_voter_ids") or [])
+                        or not self.publisher.is_tracked_operator(interaction.user)
+                    ):
+                        raise ValueError("Only another active, eligible capper can approve this play.")
+                    result = await asyncio.to_thread(
+                        self.store.approve_v3, message_id, interaction.user.id,
+                    )
+                    if result not in {"saved", "already-approved"}:
+                        raise ValueError("This approval is no longer available.")
+                    channel = await self.channel(row)
+                    await self.evaluate_v3(channel, row)
+                    await interaction.followup.send("Your approval was recorded.", ephemeral=True)
+                    return
                 if str(interaction.user.id) != row["review"]["author_id"]:
                     raise ValueError("Only the author can cancel their review.")
                 if not await asyncio.to_thread(self.store.cancel, message_id, interaction.user.id):
@@ -1650,7 +1922,7 @@ class CapperSlipReviews(commands.Cog):
                 if row["state"] != "pending" or message_id in self.intake_ids:
                     return
                 channel = await self.channel(row)
-                if reconcile:
+                if reconcile and row.get("policy_version") == "slip-v2":
                     await self.reconcile_reactions(channel, row)
                 else:
                     await self.evaluate(channel, row)

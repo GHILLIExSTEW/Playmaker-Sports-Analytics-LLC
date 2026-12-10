@@ -91,6 +91,28 @@ def test_edit_play_overwrites_legs_before_trimming_and_never_deletes_all(monkeyp
     assert rows == [{"play_id": 7, "leg_number": 1, "selection": "A ML", "odds": -110, "details": {"sport": "nfl"}}]
 
 
+def test_fixed_entry_payout_cannot_use_per_leg_editor(monkeypatch):
+    service = OfficialPlayService()
+    monkeypatch.setattr(service, "_fetch_play", lambda _: {"entry_payout": 3.0})
+    update = Mock()
+    monkeypatch.setattr(official_play_module.supabase_service, "update", update)
+
+    with pytest.raises(ValueError, match="cannot be edited as per-leg odds"):
+        service.edit_play_record(7, 1, "", ["A ML"], [-110])
+
+    update.assert_not_called()
+
+
+def test_regrading_fixed_entry_payout_clears_original_payout(monkeypatch):
+    service = OfficialPlayService()
+    update = Mock()
+    monkeypatch.setattr(official_play_module.supabase_service, "update", update)
+
+    service.regrade_play(7, 1, 150, "Regraded with remaining-leg odds")
+
+    assert update.call_args.args[1]["entry_payout"] is None
+
+
 def test_edit_free_play_cannot_raise_stake_above_one_unit(monkeypatch):
     service = OfficialPlayService()
     monkeypatch.setattr(service, "_fetch_play", lambda _: {
@@ -98,7 +120,7 @@ def test_edit_free_play_cannot_raise_stake_above_one_unit(monkeypatch):
     })
     update = Mock()
     monkeypatch.setattr(official_play_module.supabase_service, "update", update)
-    with pytest.raises(ValueError, match="at most 1u"):
+    with pytest.raises(ValueError, match="at most 1.5u"):
         service.edit_play_record(7, 2, "", ["A ML"], [-110])
     update.assert_not_called()
 
@@ -107,7 +129,61 @@ def test_ballot_free_play_cannot_be_recorded_above_one_unit():
     result = OfficialPlayService().create_play_record(
         "900", "Ace", 2, 1, "-110", tracking_scope="capper", ballot_message_id="500",
     )
-    assert "at most 1u" in result["error"]
+    assert "at most 1.5u" in result["error"]
+
+
+def test_objective_policy_free_play_allows_quarter_stake_parlay_above_one_unit(monkeypatch):
+    service = OfficialPlayService()
+    monkeypatch.setattr(service, "_ensure_default_sport", lambda: 1)
+    monkeypatch.setattr(service, "_ensure_user", lambda *args: 2)
+    monkeypatch.setattr(service, "free_play_conflict", lambda *args: None)
+    monkeypatch.setattr(official_play_module.supabase_service, "select", Mock(return_value=SimpleNamespace(data=[])))
+    monkeypatch.setattr(
+        official_play_module.supabase_service, "insert",
+        Mock(return_value=SimpleNamespace(data=[{"id": 7}])),
+    )
+    upsert = Mock()
+    monkeypatch.setattr(official_play_module.supabase_service, "upsert", upsert)
+
+    result = service.create_play_record(
+        "900", "Ace", 1.5, 2, "+264", tracking_scope="capper", ballot_message_id="500",
+        free_play_policy_version="slip-v3",
+        leg_records=[{"selection": "A ML", "odds": 100}, {"selection": "B ML", "odds": 100}],
+    )
+
+    assert result["units"] == 1.5
+    assert upsert.call_args.args[1][0]["odds"] == 100
+
+
+def test_official_fixed_entry_payout_persists_aggregate_odds_without_fake_leg_odds(monkeypatch):
+    service = OfficialPlayService()
+    monkeypatch.setattr(service, "_ensure_default_sport", lambda: 1)
+    monkeypatch.setattr(service, "_ensure_user", lambda *args: 2)
+    monkeypatch.setattr(
+        official_play_module.supabase_service, "select",
+        Mock(return_value=SimpleNamespace(data=[])),
+    )
+    insert = Mock(return_value=SimpleNamespace(data=[{"id": 7}]))
+    upsert = Mock()
+    monkeypatch.setattr(official_play_module.supabase_service, "insert", insert)
+    monkeypatch.setattr(official_play_module.supabase_service, "upsert", upsert)
+    payout = {"type": "fixed", "multiplier": "3.5", "american_odds": 250}
+    approval = {
+        "policy_version": "slip-v3", "author_id": "42", "voter_choices": {"42": "yes"},
+        "units": 1.25, "stars": None, "peer_approval_count": 0, "approval_required": False,
+        "peer_approver_id": None,
+    }
+
+    result = service.create_play_record(
+        "42", "Ace", 1.25, 2, 250, tracking_scope="official", ballot_message_id="500",
+        team_approval=approval, entry_payout=payout,
+        leg_records=[{"selection": "Pick one", "odds": None}, {"selection": "Pick two", "odds": None}],
+    )
+
+    assert result["play_id"] == 7
+    assert insert.call_args.args[1]["odds"] == 250
+    assert insert.call_args.args[1]["entry_payout"] == payout
+    assert [leg["odds"] for leg in upsert.call_args.args[1]] == [None, None]
 
 
 @pytest.mark.parametrize("recover", [False, True])
@@ -157,7 +233,7 @@ def test_capper_parlay_above_one_unit_is_rejected():
         "900", "Ace", 2, 2, "+264", tracking_scope="capper",
         leg_records=[{"selection": "A ML", "odds": 100}, {"selection": "B ML", "odds": 100}],
     )
-    assert result == {"error": "Parlays can never be staked above 1 unit, official or not."}
+    assert result == {"error": "Personal capper parlays cannot be staked above 1 unit."}
 
 
 def make_conflict_tables(monkeypatch, tables):

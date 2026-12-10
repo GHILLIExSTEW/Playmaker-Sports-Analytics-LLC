@@ -7,6 +7,7 @@ from src.services.supabase_service import supabase_service
 POLICY_VERSION = "roster-v1"
 SLIP_POLICY_VERSION = "slip-v1"
 TAIL_POLICY_VERSION = "slip-v2"
+OBJECTIVE_POLICY_VERSION = "slip-v3"
 MAX_OFFICIAL_LEGS = 2
 MAX_PARLAY_UNITS = 1
 

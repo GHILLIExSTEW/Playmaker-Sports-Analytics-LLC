@@ -9,7 +9,7 @@ from src.config import CAPPER_CHANNEL_ID, FREE_PLAYS_CHANNEL_ID
 from src.services.play_features_service import clean_leg_details, play_features_service, play_sport_slug
 from src.services.play_service import PlayService
 from src.services.ballot_vote_service import (
-    MAX_PARLAY_UNITS, POLICY_VERSION, SLIP_POLICY_VERSION, TAIL_POLICY_VERSION,
+    OBJECTIVE_POLICY_VERSION, POLICY_VERSION, SLIP_POLICY_VERSION, TAIL_POLICY_VERSION,
     ballot_rating, slip_rating, tail_rating,
 )
 from src.services.settlement_service import SettlementService
@@ -134,6 +134,8 @@ class OfficialPlayService:
         stars: int | None = None,
         ballot_message_id: str | None = None,
         team_approval: dict | None = None,
+        entry_payout: dict | None = None,
+        free_play_policy_version: str | None = None,
     ) -> dict:
         if tracking_scope not in {"official", "capper", "test"}:
             raise ValueError("Unsupported play tracking scope.")
@@ -148,10 +150,13 @@ class OfficialPlayService:
                 if free_play_units_error:
                     return {"error": free_play_units_error}
             try:
-                if int(legs) >= 2 and float(units) > MAX_PARLAY_UNITS:
-                    return {"error": f"Parlays can never be staked above {MAX_PARLAY_UNITS} unit, official or not."}
+                if (
+                    int(legs) >= 2 and float(units) > 1
+                    and free_play_policy_version != OBJECTIVE_POLICY_VERSION
+                ):
+                    return {"error": "Personal capper parlays cannot be staked above 1 unit."}
             except (TypeError, ValueError):
-                pass  # validate_play reports the malformed value below.
+                pass  # validate_play reports malformed values below.
             conflict = self.free_play_conflict(discord_user_id, leg_records or [])
             if conflict:
                 return {"error": conflict}
@@ -159,20 +164,35 @@ class OfficialPlayService:
             if tracking_scope != "official" or not ballot_message_id:
                 raise ValueError("Team approval requires an official ballot.")
             version = team_approval.get("policy_version", POLICY_VERSION)
-            if version not in {POLICY_VERSION, SLIP_POLICY_VERSION, TAIL_POLICY_VERSION}:
+            if version not in {POLICY_VERSION, SLIP_POLICY_VERSION, TAIL_POLICY_VERSION, OBJECTIVE_POLICY_VERSION}:
                 raise ValueError("Unknown official approval policy.")
-            if version in {SLIP_POLICY_VERSION, TAIL_POLICY_VERSION} and (
+            if version in {SLIP_POLICY_VERSION, TAIL_POLICY_VERSION, OBJECTIVE_POLICY_VERSION} and (
                 team_approval.get("voter_choices", {}).get(team_approval.get("author_id")) != "yes"
             ):
                 raise ValueError("Slip approval requires the author's confirmed support.")
-            if version == TAIL_POLICY_VERSION:
+            if version == OBJECTIVE_POLICY_VERSION:
+                approval_required = team_approval.get("approval_required") is True
+                peer_approver = team_approval.get("peer_approver_id")
+                if (
+                    team_approval.get("units") != units
+                    or team_approval.get("stars") != stars
+                    or team_approval.get("peer_approval_count") != int(approval_required)
+                    or len(team_approval.get("voter_choices", {})) != 1
+                    or peer_approver == team_approval.get("author_id")
+                    or (approval_required and not str(peer_approver or "").isdigit())
+                    or (not approval_required and peer_approver is not None)
+                ):
+                    raise ValueError("Author-selected stake and peer approval must match the saved play.")
+            elif version == TAIL_POLICY_VERSION:
                 rating = tail_rating(team_approval["yes"], team_approval["roster_size"], int(legs))
+                if rating != (stars, units):
+                    raise ValueError("Official units and stars must match the saved team approval.")
             else:
                 rating = (slip_rating if version == SLIP_POLICY_VERSION else ballot_rating)(
                     team_approval["yes"], team_approval["counts"]["no"], team_approval["roster_size"],
                 )
-            if rating != (stars, units) or team_approval["units"] != units or team_approval["stars"] != stars:
-                raise ValueError("Official units and stars must match the saved team approval.")
+                if rating != (stars, units) or team_approval["units"] != units or team_approval["stars"] != stars:
+                    raise ValueError("Official units and stars must match the saved team approval.")
         validation_error = self.play_service.validate_play(units, legs, odds)
         if validation_error:
             return {"error": validation_error["message"]}
@@ -181,12 +201,30 @@ class OfficialPlayService:
             odds_value = self.play_service.normalize_odds(odds)
         except ValueError as exc:
             return {"error": str(exc)}
+        if entry_payout is not None:
+            if (
+                not isinstance(entry_payout, dict)
+                or entry_payout.get("type") != "fixed"
+                or not isinstance(entry_payout.get("multiplier"), str)
+                or not isinstance(entry_payout.get("american_odds"), int)
+                or odds_value != entry_payout["american_odds"]
+                or any(leg.get("odds") is not None for leg in leg_records or [])
+            ):
+                return {"error": "A fixed whole-entry payout must be recorded separately from per-leg odds."}
+            try:
+                multiplier = self.play_service.normalize_odds(f"{entry_payout['multiplier']}x")
+            except ValueError:
+                return {"error": "The fixed whole-entry payout multiplier is invalid."}
+            if multiplier != odds_value:
+                return {"error": "The saved whole-entry payout does not match the recorded odds."}
+        elif any(leg.get("odds") is None for leg in leg_records or []):
+            return {"error": "Every leg needs odds unless a fixed whole-entry payout is saved."}
 
         to_win = self.play_service.calculate_to_win(float(units), odds_value)
         leg_rows = [
             {
                 "selection": leg["selection"],
-                "odds": int(leg["odds"]),
+                "odds": int(leg["odds"]) if leg.get("odds") is not None else None,
                 "details": clean_leg_details(leg["details"] if isinstance(leg.get("details"), dict) else leg),
             }
             for leg in leg_records or []
@@ -222,6 +260,7 @@ class OfficialPlayService:
             "stars": stars,
             "ballot_message_id": ballot_message_id,
             "team_approval": team_approval,
+            "entry_payout": entry_payout,
             "capper_frame_path": capper_frame_path,
         }
 
@@ -233,8 +272,11 @@ class OfficialPlayService:
             saved = existing[0]
             if saved.get("message_id") or saved["status"] != "open":
                 raise ValueError("This ballot already has a published or settled play. Reconcile it before retrying.")
-            for field in ("user_id", "sport_id", "team_name", "units", "legs", "odds", "play_text", "tracking_scope", "stars"):
-                if saved[field] != payload[field]:
+            for field in (
+                "user_id", "sport_id", "team_name", "units", "legs", "odds", "play_text",
+                "tracking_scope", "stars", "entry_payout",
+            ):
+                if saved.get(field) != payload[field]:
                     raise ValueError(f"The ballot's saved {field} differs from its current bet. Staff reconciliation is required.")
             if saved.get("team_approval") != team_approval:
                 raise ValueError("The ballot's saved team approval differs. Staff reconciliation is required.")
@@ -284,6 +326,8 @@ class OfficialPlayService:
 
     def edit_play_record(self, play_id: int, units: float, team_name: str, selections: list[str], odds: list[int], note: str = "") -> dict:
         play = self._fetch_play(play_id)
+        if play.get("entry_payout"):
+            raise ValueError("Fixed whole-entry payout plays cannot be edited as per-leg odds.")
         if play.get("team_approval") and float(units) != float(play["units"]):
             raise ValueError("Ballot-assigned units cannot be edited. Reconcile the ballot instead.")
         if (
@@ -293,7 +337,9 @@ class OfficialPlayService:
         ):
             if error := self.play_service.validate_free_play_units(units):
                 raise ValueError(error)
-        if (play.get("team_approval") or {}).get("policy_version") in {SLIP_POLICY_VERSION, TAIL_POLICY_VERSION}:
+        if (play.get("team_approval") or {}).get("policy_version") in {
+            SLIP_POLICY_VERSION, TAIL_POLICY_VERSION, OBJECTIVE_POLICY_VERSION,
+        }:
             saved_legs = self.get_play_legs(play_id)
             if (
                 selections != [leg["selection"] for leg in saved_legs]
@@ -385,6 +431,7 @@ class OfficialPlayService:
                 "legs": validated["legs_left"],
                 "odds": validated["odds"],
                 "play_text": note,
+                "entry_payout": None,
             },
             {"id": int(play_id)},
         )
@@ -403,7 +450,10 @@ class OfficialPlayService:
         start = max(0, int(page)) * page_size
 
         def operation():
-            query = client.table("plays").select("id,user_id,units,legs,odds,status,team_name,play_text,message_id,created_at,settled_at")
+            query = client.table("plays").select(
+                "id,user_id,units,legs,odds,status,team_name,play_text,message_id,created_at,settled_at,"
+                "entry_payout,team_approval",
+            )
             if statuses:
                 query = query.in_("status", statuses)
             if since is not None:

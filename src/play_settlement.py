@@ -355,6 +355,12 @@ class PlayPickerView(OwnerOnlyView):
             await interaction.response.send_modal(RegradeModal(self.settlement, self.owner_id, play))
             return
         if self.mode == "edit":
+            if play.get("entry_payout") or (play.get("team_approval") or {}).get("policy_version") == "slip-v3":
+                await interaction.response.send_message(
+                    "This official play is locked to its submitted selections and payout. Contact staff for corrections.",
+                    ephemeral=True,
+                )
+                return
             try:
                 legs = await asyncio.to_thread(self.settlement.official.get_play_legs, int(play["id"]))
             except Exception as exc:
