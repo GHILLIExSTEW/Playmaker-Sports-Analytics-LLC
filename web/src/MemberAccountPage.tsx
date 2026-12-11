@@ -4,6 +4,7 @@ import { ArrowRight, Copy, Download, LogOut, ShieldCheck, Trash2 } from 'lucide-
 import { Link, useNavigate } from 'react-router-dom'
 import { supabase } from './supabaseClient'
 import { MemberAccessNotice } from './MemberAccess'
+import CapperName from './CapperName'
 import { useMemberAccess } from './memberAccessContext'
 
 type SportOption = { id: number; api_slug: string; name: string }
@@ -409,7 +410,7 @@ export default function MemberAccountPage() {
             const key = capperKey(capper.sport_id, capper.capper_name)
             return <label className="account-choice" key={key}>
               <input type="checkbox" checked={favoriteCapperKeys.includes(key)} disabled={Boolean(busyKey)} onChange={() => toggleCapper(capper)} />
-              <span>{capper.capper_name}</span>
+              <span><CapperName name={capper.capper_name} /></span>
             </label>
           })}
         </div>

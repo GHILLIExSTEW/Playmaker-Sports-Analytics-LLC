@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import { capperDisplayName } from './capperIdentity'
+import CapperName from './CapperName'
 import { modelCompetitions } from './sportModels'
 import { fetchPerformance, fetchWorkspace, requestRefresh, searchGames, score, type PerformanceRow, type ResearchGame, type Workspace } from './researchWorkspace'
 import './ResearchWorkspace.css'
@@ -49,7 +51,7 @@ function Performance({ rows }: { rows: PerformanceRow[] }) {
         const key = (['capper', 'sport', 'market'] as const)[index]
         const selected = [capper, sport, market][index], setter = [setCapper, setSport, setMarket][index]
         return <label key={key}>{label}<select aria-label={label} value={selected} onChange={event => setter(event.target.value)}>
-          <option>All</option>{[...new Set(rows.map(row => row[key]))].sort().map(value => <option key={value}>{value}</option>)}
+          <option>All</option>{[...new Set(rows.map(row => row[key]))].sort().map(value => <option key={value} value={value}>{key === 'capper' ? capperDisplayName(value) : value}</option>)}
         </select></label>
       })}
       <label>Settled window<select value={days} onChange={event => setDays(Number(event.target.value))}><option value={7}>7 days</option><option value={30}>30 days</option><option value={90}>90 days</option><option value={0}>All cached results</option></select></label>
@@ -58,11 +60,11 @@ function Performance({ rows }: { rows: PerformanceRow[] }) {
     <div className="research-table"><table><thead><tr><th>Capper</th><th>W-L-Partial-Void</th><th>Stake (u)</th><th>Net (u)</th><th>ROI</th></tr></thead>
       <tbody>{groups.map(name => {
         const items = filtered.filter(row => row.capper === name), result = summary(items)
-        return <tr key={name}><th>{name}</th><td>{['win','loss','partial','void'].map(status => items.filter(row => row.status === status).length).join('-')}</td><td>{number(result.stake, 2)}</td><td>{number(result.net, 2)}</td><td>{number(result.roi)}%</td></tr>
+        return <tr key={name}><th><CapperName name={name} /></th><td>{['win','loss','partial','void'].map(status => items.filter(row => row.status === status).length).join('-')}</td><td>{number(result.stake, 2)}</td><td>{number(result.net, 2)}</td><td>{number(result.roi)}%</td></tr>
       })}</tbody></table></div>
     {!filtered.length && <p>No published capper results match these filters.</p>}
     <h3>Recent trend</h3><div className="research-table"><table><thead><tr><th>Settled</th><th>Capper</th><th>Sport / market</th><th>Result</th><th>Net (u)</th></tr></thead><tbody>
-      {filtered.slice(0, 30).map((row, index) => <tr key={index}><td>{date(row.settled_at)}</td><td>{row.capper}</td><td>{row.sport} / {row.market}</td><td>{row.status}</td><td>{number(row.net_units, 2)}</td></tr>)}
+      {filtered.slice(0, 30).map((row, index) => <tr key={index}><td>{date(row.settled_at)}</td><td><CapperName name={row.capper} /></td><td>{row.sport} / {row.market}</td><td>{row.status}</td><td>{number(row.net_units, 2)}</td></tr>)}
     </tbody></table></div>
   </section>
 }

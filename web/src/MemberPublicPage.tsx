@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight } from 'lucide-react'
 import { Link } from 'react-router-dom'
+import CapperName from './CapperName'
 import { supabase } from './supabaseClient'
 
 type PublicMemberProfile = {
@@ -63,7 +64,7 @@ export default function MemberPublicPage({ handle }: { handle: string }) {
       <div className="account-section-heading"><p className="eyebrow">Following</p><h2>Sports & cappers.</h2></div>
       {profile.favorite_sports.length || profile.favorite_cappers.length ? <>
         {profile.favorite_sports.length > 0 && <div className="member-public-group"><h3>Sports</h3><div className="account-sports-list">{profile.favorite_sports.map((item) => <span className="account-choice" key={item.id}>{item.name}</span>)}</div></div>}
-        {profile.favorite_cappers.length > 0 && <div className="member-public-group"><h3>Cappers</h3><div className="account-sports-list">{profile.favorite_cappers.map((item) => <span className="account-choice" key={`${item.sport}-${item.capper}`}><small>{item.sport}</small>{item.capper}</span>)}</div></div>}
+        {profile.favorite_cappers.length > 0 && <div className="member-public-group"><h3>Cappers</h3><div className="account-sports-list">{profile.favorite_cappers.map((item) => <span className="account-choice" key={`${item.sport}-${item.capper}`}><small>{item.sport}</small><CapperName name={item.capper} /></span>)}</div></div>}
       </> : <p className="account-state">No favorites shared yet.</p>}
     </section>
   </main>

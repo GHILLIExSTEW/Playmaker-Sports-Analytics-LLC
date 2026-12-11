@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight } from 'lucide-react'
 import { Link } from 'react-router-dom'
+import CapperName from './CapperName'
 import { fetchSportEvents, finalEventStatuses, formatEventScore, type SportEvent } from './sportEvents'
 import { getSportResultNames, sportsCatalog } from './sportsCatalog'
 
@@ -163,7 +164,7 @@ function SportPageContent({ sport, results, loadState }: { sport: (typeof sports
         {sportResults.map((result, index) => <div className="result-row" role="row" key={`${result.settled_at}-${index}`}>
           <span className="result-date">{formatDate(result.settled_at)}</span>
           <span className="result-selection">{result.selection}<small>{result.odds > 0 ? '+' : ''}{result.odds}</small>{!!result.analysis?.trim() && <details className="result-insight"><summary>Capper insight</summary><p>{result.analysis}</p></details>}</span>
-          <span>{result.capper}</span><span>{result.units}u</span>
+          <span><CapperName name={result.capper} /></span><span>{result.units}u</span>
           <span><mark className={`status status-${result.status}`}>{result.status}</mark></span>
           <span className={result.net_units > 0 ? 'net-positive' : result.net_units < 0 ? 'net-negative' : ''}>{signedUnits(result.net_units)}</span>
         </div>)}

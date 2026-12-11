@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight } from 'lucide-react'
 import { Link } from 'react-router-dom'
+import CapperName from './CapperName'
 import { supabase } from './supabaseClient'
 
 type FeedResult = {
@@ -95,7 +96,7 @@ export default function MemberHomeFeed({ results }: { results: FeedResult[] }) {
       {feedResults.map((result, index) => <article className="personalized-feed-item" key={`${result.settled_at}-${result.capper}-${index}`}>
         <span className="personalized-feed-date">{formatDate(result.settled_at)} · {result.sport}</span>
         <strong>{result.selection}</strong>
-        <span>{result.capper} · {result.units}u at {result.odds > 0 ? '+' : ''}{result.odds}</span>
+        <span><CapperName name={result.capper} /> · {result.units}u at {result.odds > 0 ? '+' : ''}{result.odds}</span>
         <mark className={`status status-${result.status}`}>{result.status}</mark>
         <b className={result.net_units > 0 ? 'net-positive' : result.net_units < 0 ? 'net-negative' : ''}>{formatUnits(result.net_units)}</b>
       </article>)}

@@ -1,5 +1,7 @@
 import { useEffect, useId, useState } from 'react'
 import { supabase } from './supabaseClient'
+import { capperDisplayName } from './capperIdentity'
+import CapperName from './CapperName'
 
 type PastPick = {
   settled_at: string
@@ -90,7 +92,7 @@ export default function PastPicksFeed() {
         {[...new Set([...sports, sport])].map((name) => <option key={name}>{name}</option>)}
       </select></div>
       <div className="current-picks-filter"><label htmlFor={`${filterId}-capper`}>Capper</label><select id={`${filterId}-capper`} value={author} onChange={(event) => { setAuthor(event.target.value); setVisibleCount(20) }}>
-        {[...new Set([...authors, author])].map((name) => <option key={name}>{name}</option>)}
+        {[...new Set([...authors, author])].map((name) => <option key={name} value={name}>{capperDisplayName(name)}</option>)}
       </select></div>
       <span role="status">{ready && !error ? `${filtered.length} settled writeups` : 'Checking past writeups...'}</span>
     </div>
@@ -98,7 +100,7 @@ export default function PastPicksFeed() {
       : !ready ? <p className="account-state">Loading past writeups...</p>
       : filtered.length === 0 ? <p className="account-state">No settled plays with writeups{sport !== 'All' || author !== 'All' ? ' match these filters' : ''} yet.</p>
       : <div className="current-picks-grid">{filtered.slice(0, visibleCount).map((pick, index) => <article className="current-pick-card" key={`${pick.settled_at}-${pick.capper}-${index}`}>
-        <header><span>{pick.capper}</span><span>{pick.sport} · <mark className={`status status-${pick.status}`}>{pick.status}</mark></span></header>
+        <header><span><CapperName name={pick.capper} /></span><span>{pick.sport} · <mark className={`status status-${pick.status}`}>{pick.status}</mark></span></header>
         <h3>{pick.selection}</h3>
         <p className="current-pick-line">{pick.odds > 0 ? '+' : ''}{pick.odds} <span>Risk: {pick.units}u · Net: {formatNet(pick.net_units)}</span></p>
         <p className="current-pick-time">Settled <time dateTime={pick.settled_at}>{new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'America/New_York' }).format(new Date(pick.settled_at))}</time> ET</p>

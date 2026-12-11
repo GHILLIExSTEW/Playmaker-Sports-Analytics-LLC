@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { supabase } from './supabaseClient'
+import { capperDisplayName } from './capperIdentity'
 import { parseAppearance, safeImageUrl, sectionLabels, type CapperAppearance, type CapperTheme } from './capperAppearance'
 
 const socialLabels = { website: 'Website', x: 'X', instagram: 'Instagram', discord: 'Discord' }
@@ -289,7 +290,7 @@ export default function CapperPageProfile({ name, onSaved, onAppearance }: { nam
     {message && <p role="status">{message}</p>}
     {profile && <>
       {profile.bio && <p className="capper-bio">{profile.bio}</p>}
-      {Object.keys(profile.social_links).length > 0 && <nav aria-label={`${name} social links`} className="capper-social-links">
+      {Object.keys(profile.social_links).length > 0 && <nav aria-label={`${capperDisplayName(name)} social links`} className="capper-social-links">
         {(Object.keys(socialLabels) as SocialKey[]).map((key) => profile.social_links[key]
           ? <a key={key} href={profile.social_links[key]} target="_blank" rel="noopener noreferrer">{socialLabels[key]}</a> : null)}
       </nav>}
@@ -298,7 +299,9 @@ export default function CapperPageProfile({ name, onSaved, onAppearance }: { nam
     {owner && editing && draft && <form className="capper-page-editor" onSubmit={save}>
       <label>Accent color<input type="color" value={draft.accent_color} onChange={(event) => setDraft({ ...draft, accent_color: event.target.value })} /></label>
       <label>Page background color<input type="color" value={draft.background_color} onChange={(event) => setDraft({ ...draft, background_color: event.target.value })} /></label>
-      {(['name_color', 'link_color', 'text_color'] as const).map((key) => <fieldset key={key}>
+      {(['name_color', 'link_color', 'text_color'] as const).map((key) => key === 'name_color' && capperDisplayName(name) === 'showtime'
+        ? <p key={key}>The showtime wordmark uses its signature purple lettering.</p>
+        : <fieldset key={key}>
         <legend>{{ name_color: 'Display name color', link_color: 'Link color', text_color: 'Body text color' }[key]}</legend>
         <label><input type="checkbox" checked={draft.appearance[key] === null} onChange={(event) => setDraft({
           ...draft, appearance: { ...draft.appearance, [key]: event.target.checked ? null : '#ffffff' },

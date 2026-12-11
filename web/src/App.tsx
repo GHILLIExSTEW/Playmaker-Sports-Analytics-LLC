@@ -5,7 +5,8 @@ import {
 } from 'lucide-react'
 import { BrowserRouter, Link, useLocation } from 'react-router-dom'
 import { getCapperAvatarUrl } from './capperAvatars'
-import { capperSlug } from './capperIdentity'
+import { capperDisplayName, capperSlug } from './capperIdentity'
+import CapperName from './CapperName'
 import { headingFonts, type CapperTheme, type CapperSection } from './capperAppearance'
 import { MemberAccessProvider, OperatorResearchAccess } from './MemberAccess'
 import { supabase } from './supabaseClient'
@@ -173,16 +174,6 @@ function CapperAvatar({ name, avatarUrl, large = false }: { name: string; avatar
   return <img className={`capper-avatar-image${large ? ' is-large' : ''}`} src={avatarUrl || generatedAvatarUrl(name)} alt={`${name} avatar`} onError={() => setFailed(true)} />
 }
 
-function CapperName({ name }: { name: string }) {
-  if (!name.includes('\u20de')) return name
-  const parts = name.split(/([^\s\u20de]\u20de)/u)
-  return <span aria-hidden="true">{parts.map((part, index) =>
-    /^[^\s\u20de]\u20de$/u.test(part)
-      ? <span className="capper-name-square" key={index}>{part.slice(0, -1)}</span>
-      : <span key={index}>{part}</span>,
-  )}</span>
-}
-
 function CapperDirectory({ cappers, directoryState, loadState, onRetry, standalone = false }: {
   cappers: CapperSummary[]; directoryState: LoadState; loadState: LoadState; onRetry: () => void; standalone?: boolean
 }) {
@@ -194,8 +185,8 @@ function CapperDirectory({ cappers, directoryState, loadState, onRetry, standalo
     <div className="capper-grid">
       {cappers.map((capper, index) => (
         <article className="capper-card" key={capper.name}>
-          <CapperAvatar key={capper.avatar_url} name={capper.name} avatarUrl={capper.avatar_url} /><span className="capper-index">0{index + 1}</span>
-          <h3 aria-label={capper.name}><CapperName name={capper.name} /></h3>
+          <CapperAvatar key={capper.avatar_url} name={capperDisplayName(capper.name)} avatarUrl={capper.avatar_url} /><span className="capper-index">0{index + 1}</span>
+          <h3 aria-label={capperDisplayName(capper.name)}><CapperName name={capper.name} heading /></h3>
           {loadState === 'ready' && <>
             <strong>{capper.plays} settled plays · {capper.wins}-{capper.losses}</strong>
             <p>Net units: <span className={capper.net_units > 0 ? 'net-positive' : capper.net_units < 0 ? 'net-negative' : ''}>{formatNetUnits(capper.net_units)}</span></p>
@@ -306,7 +297,7 @@ function Website() {
   const routePath = location.pathname.replace(/\/+$/, '') || '/'
   const policyKind: PolicyKind | null = routePath === '/terms' ? 'terms' : routePath === '/privacy' ? 'privacy' : routePath === '/refunds' ? 'refunds' : null
   const sportRouteSlug = routePath.startsWith('/sports/') ? routePath.slice('/sports/'.length) : null
-  const profileSlug = routePath.startsWith('/cappers/') ? decodeURIComponent(routePath.slice('/cappers/'.length).replace(/\/$/, '')) : null
+  const profileSlug = routePath.startsWith('/cappers/') ? capperDisplayName(decodeURIComponent(routePath.slice('/cappers/'.length))) : null
   const sportRoute = sportsCatalog.find((item) => item.slug === sportRouteSlug)
   const sportRouteName = sportRoute?.name
   const sportRouteResultNames = useMemo(
@@ -431,7 +422,7 @@ function Website() {
   const teamRoi = teamRisked > 0 ? teamNetUnits / teamRisked * 100 : 0
   const memberHandle = routePath.startsWith('/members/') ? decodeURIComponent(routePath.slice('/members/'.length)) : null
   const selectedCapper = cappers.find((capper) => capper.slug === profileSlug)
-  const selectedCapperName = selectedCapper?.name
+  const selectedCapperName = selectedCapper ? capperDisplayName(selectedCapper.name) : ''
   const isDesignPreview = routePath === '/' || routePath === '/results' || Boolean(selectedCapper)
   useEffect(() => {
     document.title = policyKind
@@ -586,12 +577,12 @@ function Website() {
           capperDirectory
         ) : selectedCapper ? (
           <section className="capper-home" style={capperBackground?.name === selectedCapper.name ? capperBackgroundStyle(capperBackground.theme) : undefined}>
-            {capperBackground?.name === selectedCapper.name && capperBackground.theme.appearance.banner_url && <CapperBanner key={capperBackground.theme.appearance.banner_url} url={capperBackground.theme.appearance.banner_url} name={selectedCapper.name} />}
+            {capperBackground?.name === selectedCapper.name && capperBackground.theme.appearance.banner_url && <CapperBanner key={capperBackground.theme.appearance.banner_url} url={capperBackground.theme.appearance.banner_url} name={selectedCapperName} />}
             <div className="capper-profile-heading">
               <Link to="/cappers" className="capper-back-link"><ArrowRight size={16} /> All cappers</Link>
               <div className="capper-identity">
-                <CapperAvatar key={selectedCapper.avatar_url} name={selectedCapper.name} avatarUrl={selectedCapper.avatar_url} large />
-                <div><p className="eyebrow">Capper profile</p><h1 aria-label={selectedCapper.name}><CapperName name={selectedCapper.name} /></h1><p>See current picks, settled results, and performance trends over time.</p></div>
+                <CapperAvatar key={selectedCapper.avatar_url} name={selectedCapperName} avatarUrl={selectedCapper.avatar_url} large />
+                <div><p className="eyebrow">Capper profile</p><h1 aria-label={selectedCapperName}><CapperName name={selectedCapper.name} heading /></h1><p>See current picks, settled results, and performance trends over time.</p></div>
               </div>
             </div>
             <Suspense fallback={<p className="account-state">Loading capper profile...</p>}>
@@ -623,7 +614,7 @@ function Website() {
                 </div>
                 <span>{loadState === 'ready' ? `${capperResults.length} settled plays` : loadState === 'loading' ? 'Loading results' : 'Results unavailable'}</span>
               </div>
-              <div className="results-table" role="table" aria-label={`${selectedCapper.name} settled results`}>
+              <div className="results-table" role="table" aria-label={`${selectedCapperName} settled results`}>
                 <div className="result-row result-head" role="row"><span>Date</span><span>Play</span><span>Record type</span><span>Risk</span><span>Result</span><span>Net</span></div>
                 {visibleCapperResults.map((result, index) => (
                   <div className="result-row" role="row" key={`${result.settled_at}-${index}`}>
@@ -696,7 +687,7 @@ function Website() {
               <div className="result-row" role="row" key={`${result.settled_at}-${result.capper}-${index}`}>
                 <span className="result-date">{formatDate(result.settled_at)}<small>{result.sport}</small></span>
                 <span className="result-selection">{result.selection}<small>{result.odds > 0 ? '+' : ''}{result.odds}</small>{!!result.analysis?.trim() && <details className="result-insight"><summary>Capper insight</summary><p>{result.analysis}</p></details>}</span>
-                <span>{result.capper === 'Official Playmaker Picks' ? <span className="team-record-owner">Team play</span> : result.capper}</span><span>{formatUnits(result.units)}</span>
+                <span>{result.capper === 'Official Playmaker Picks' ? <span className="team-record-owner">Team play</span> : <CapperName name={result.capper} />}</span><span>{formatUnits(result.units)}</span>
                 <span><mark className={`status status-${result.status}`}>{result.status}</mark></span>
                 <span className={result.net_units > 0 ? 'net-positive' : result.net_units < 0 ? 'net-negative' : ''}>{formatNetUnits(result.net_units)}</span>
               </div>

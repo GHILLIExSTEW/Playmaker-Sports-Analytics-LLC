@@ -319,6 +319,48 @@ for (const mobile of [false, true]) {
   })
 }
 
+test('showtime wordmark and both profile URLs retain Chief picks, history and ownership', async ({ page }) => {
+  const dataset = [{ ...picks[0], capper: 'Chief' }, picks[1]]
+  await mockApi(page, { dataset, pageOwner: 'Chief', teamResults: [{
+    created_at: '2026-10-06T19:00:00Z', settled_at: '2026-10-06T23:00:00Z', sport: 'NHL',
+    capper: 'Chief', selection: 'Historical NHL play', odds: 150, units: 1, status: 'win',
+    net_units: 1.5, tracking_scope: 'official', capper_record: true, record_type: 'authored',
+  }] })
+  await page.route('**/rest/v1/rpc/public_capper_directory*', route =>
+    route.fulfill({ json: dataset.map(({ capper }) => ({ name: capper, avatar_url: null })) }))
+  await page.route('**/rest/v1/rpc/capper_page_profile', route => route.fulfill({ json: {
+    name: 'Chief', accent_color: '#ff0000', background_color: '#000000', bio: '', avatar_url: null,
+    social_links: {}, play_card_frame_path: null, appearance: { ...defaultAppearance, name_color: '#ffffff' },
+  } }))
+
+  await page.goto('/cappers')
+  const card = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'showtime', exact: true }) })
+  await expect(card.locator('h3 svg')).toBeVisible()
+  await expect(card).toContainText('1 settled plays · 1-0')
+  const link = card.getByRole('link', { name: 'Open capper homepage' })
+  await expect(link).toHaveAttribute('href', '/cappers/showtime')
+  await link.click()
+  for (const slug of ['showtime', 'chief']) {
+    if (slug === 'chief') {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.goto('/cappers/chief')
+    }
+    await expect(page).toHaveURL(new RegExp(`/cappers/${slug}$`))
+    await expect(page).toHaveTitle('showtime | Playmaker Picks')
+    await expect(page.getByRole('button', { name: 'Edit your capper page' })).toBeVisible()
+    const wordmark = page.getByRole('heading', { level: 1, name: 'showtime', exact: true }).locator('svg')
+    await expect(wordmark).toHaveCSS('fill', 'rgb(188, 0, 255)')
+    await expect(wordmark).toBeInViewport({ ratio: 1 })
+    await expect(page.getByRole('table', { name: 'showtime settled results' })).toContainText('Historical NHL play')
+    await expect(page.getByRole('region', { name: 'showtime current picks' })).toContainText('New NHL selection')
+  }
+  await page.goto('/picks')
+  const board = page.getByRole('region', { name: 'Current picks', exact: true })
+  await board.getByLabel('Capper', { exact: true }).first().selectOption({ label: 'showtime' })
+  await expect(board.getByRole('link', { name: 'showtime', exact: true })).toHaveAttribute('href', '/cappers/showtime')
+  await expect(board.locator('.current-picks-grid')).not.toContainText('First NFL selection')
+})
+
 test('capper directory shows loading, retryable errors and an empty roster', async ({ page }) => {
   await mockApi(page)
   let releaseDirectory!: () => void

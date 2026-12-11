@@ -284,6 +284,11 @@ links to individual profiles. The same listing remains on the homepage at
 The directory displays loading, empty and retryable error states; performance
 figures appear only after the settled record loads successfully.
 
+The website lists Chief as **showtime**, with a purple wordmark based on the
+capper's supplied lettering. New profile links use `/cappers/showtime`; existing
+`/cappers/chief` bookmarks open the same profile. The stored capper name stays
+unchanged for picks, favorites, stats, and editing permissions.
+
 Apply `20261008120000_capper_full_appearance.sql` after background colors for
 separate name/link/body colors, heading-font choices, an optional banner image
 and section ordering. Uploads support banners (1600px) and avatars (512px);

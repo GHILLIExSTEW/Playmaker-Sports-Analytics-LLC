@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { capperSlug } from './capperIdentity'
+import { capperDisplayName, capperSlug } from './capperIdentity'
+import CapperName from './CapperName'
 import { MemberAccessNotice } from './MemberAccess'
 import { useMemberAccess } from './memberAccessContext'
 import { supabase } from './supabaseClient'
@@ -136,11 +137,12 @@ export default function CurrentPicksFeed({ capper }: { capper?: string }) {
   const sports = ['All', ...new Set(picks.map((pick) => pick.sport).sort())]
   const authors = ['All', ...new Set(picks.map((pick) => pick.capper).sort())]
   const filtered = picks.filter((pick) => (sport === 'All' || pick.sport === sport) && (author === 'All' || pick.capper === author))
-  return <section className={`current-picks${capper ? ' current-picks-embedded' : ''}`} aria-label={capper ? `${capper} current picks` : 'Current picks'}>
+  const displayName = capper && capperDisplayName(capper)
+  return <section className={`current-picks${capper ? ' current-picks-embedded' : ''}`} aria-label={capper ? `${displayName} current picks` : 'Current picks'}>
     <header className="section-heading">
       <div><p className="eyebrow">HIGHROLLER board</p>{capper ? <h2>Current picks.</h2> : <h1>Expert picks.</h1>}</div>
       <p>{capper
-        ? `See ${capper}'s latest picks, including odds, units risked, and post times. Insights are shown when available.`
+        ? `See ${displayName}'s latest picks, including odds, units risked, and post times. Insights are shown when available.`
         : 'Browse team and capper picks with odds, units risked, and post times. Insights are shown when available.'}</p>
     </header>
     <MemberAccessNotice />
@@ -151,18 +153,18 @@ export default function CurrentPicksFeed({ capper }: { capper?: string }) {
           {[...new Set([...sports, sport])].map((name) => <option key={name}>{name}</option>)}
         </select></div>
         {!capper && <div className="current-picks-filter"><label htmlFor={`${filterId}-capper`}>Capper</label><select id={`${filterId}-capper`} value={author} onChange={(event) => { setAuthor(event.target.value); setVisibleCount(50) }}>
-          {[...new Set([...authors, author])].map((name) => <option key={name}>{name}</option>)}
+          {[...new Set([...authors, author])].map((name) => <option key={name} value={name}>{capperDisplayName(name)}</option>)}
         </select></div>}
         <button className="account-secondary-button" type="button" onClick={refresh}>Refresh picks & access</button>
         <span role="status">{ready && !error ? `${filtered.length} open plays` : 'Checking current picks...'}</span>
       </div>
       {ready && error ? <p className="account-message" role="alert">{error}</p>
         : !ready ? <p className="account-state">Loading current picks...</p>
-        : filtered.length === 0 ? <p className="account-state">No published open picks{sport !== 'All' || author !== 'All' ? ' match these filters' : capper ? ` from ${capper}` : ''}. <Link to="/results">Browse settled results</Link>.</p>
+        : filtered.length === 0 ? <p className="account-state">No published open picks{sport !== 'All' || author !== 'All' ? ' match these filters' : capper ? ` from ${displayName}` : ''}. <Link to="/results">Browse settled results</Link>.</p>
         : <div className="current-picks-grid">{filtered.slice(0, visibleCount).map((pick) => <article className="current-pick-card" key={pick.id}>
           <header>{pick.capper === 'Official Playmaker Picks'
             ? <span>{pick.capper}</span>
-            : <Link to={`/cappers/${capperSlug(pick.capper)}`}>{pick.capper}</Link>}<span>{pick.sport} · Open</span></header>
+            : <Link to={`/cappers/${capperSlug(pick.capper)}`}><CapperName name={pick.capper} /></Link>}<span>{pick.sport} · Open</span></header>
           <h3>{pick.selection}</h3>
           <p className="current-pick-line">{pick.odds > 0 ? '+' : ''}{pick.odds} <span>Risk: {pick.units}u</span></p>
           {pick.approval_yes !== null && <p className="current-pick-line">
