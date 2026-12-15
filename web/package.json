@@ -11,7 +11,8 @@
     "test:capper-api": "node --test tests/capper-api.test.mjs tests/capper-api-handler.test.mjs",
     "test:capper-tools": "node --test tests/capper-tools.test.mjs tests/capper-research-handler.test.mjs tests/capper-team-pull.test.mjs",
     "test:reviews": "node --test tests/capper-ballots.test.mjs tests/dynamic-capper-votes.test.mjs tests/official-insights.test.mjs tests/slip-reviews.test.mjs tests/objective-capper-policy.test.mjs",
-    "test:unit": "npm run test:access && npm run test:capper-api && npm run test:capper-tools && npm run test:reviews",
+    "test:link-previews": "node --test tests/link-previews.test.mjs",
+    "test:unit": "npm run test:access && npm run test:capper-api && npm run test:capper-tools && npm run test:reviews && npm run test:link-previews",
     "test:picks": "playwright test",
     "preview": "vite preview"
   },

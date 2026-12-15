@@ -275,6 +275,31 @@ The homepage hero uses the transparent arched artwork derived from
 `website-assets/brand/playmaker-arch-transparent-1024.webp` with a bundled
 fallback at `web/public/playmaker-arch-transparent.webp`.
 
+### Link previews and icons
+
+Chat apps and social crawlers (Discord, iMessage, WhatsApp, Slack, X, Facebook,
+Android share sheets) do not run JavaScript, so the preview tags are static in
+the `web/index.html` head: Open Graph and Twitter Card tags pointing at the
+absolute `https://playmakersportsanalytics.com/og-image.jpg`, plus
+`favicon.ico`, the iOS `apple-touch-icon.png`, the Android Chrome icons and
+`manifest.json`. The manifest sets `"display": "browser"` so home-screen
+shortcuts keep opening in the normal browser; standalone mode has not been
+tested with the Discord sign-in redirect.
+
+All of these images are generated from
+`web/public/playmaker-arch-transparent.webp`. After changing the logo, run
+`python scripts/generate_brand_assets.py` from the repository root (it needs
+Pillow from `requirements.txt`) and commit the results. Preview images must be
+JPEG or PNG (not WebP or SVG), about 1200×630 and under 300 KB. Touch icons are
+opaque because iOS fills transparent pixels with black.
+`web/tests/link-previews.test.mjs`, part of `npm run test:unit`, checks the
+tags, file types and sizes, and that every referenced file exists in
+`web/public` with an extension the Amplify rewrite below serves directly.
+
+Platforms cache previews per URL, so an already-shared link can keep its old
+preview. After changing the artwork, re-share with a different query string
+(for example `?v=2`) or use Facebook's Sharing Debugger **Scrape Again**.
+
 ## Capper Pages
 
 The header's **Cappers** link opens `/cappers`, a dedicated public directory
@@ -345,8 +370,20 @@ field is returned by the public results function.
 For AWS Amplify, add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` as
 environment variables. These values are public in the browser build; data
 access remains restricted by the RPC and its grants. In **Hosting → Rewrites
-and redirects**, add a rewrite from `/<*>` to `/index.html` with status `200`
-so direct visits and bookmarks to capper pages load the SPA.
+and redirects**, use the single-page-app rewrite from the AWS documentation so
+direct visits, bookmarks and shared links to capper pages load the SPA with a
+`200` status (some link-preview crawlers skip pages that return `404`). Set the
+source address to the following expression, the target to `/index.html` and the
+type to `200 (Rewrite)`:
+
+```text
+</^[^.]+$|\.(?!(css|gif|ico|jpg|js|png|txt|svg|woff|woff2|ttf|map|json|webp)$)([^.]+$)/>
+```
+
+Do not use a plain `/<*>` rewrite with status `200`: it also rewrites
+JavaScript, CSS and images, including the link-preview image, to `index.html`.
+Keep new static files in `web/public` to the extensions listed in that
+expression.
 
 ## Member Accounts
 
