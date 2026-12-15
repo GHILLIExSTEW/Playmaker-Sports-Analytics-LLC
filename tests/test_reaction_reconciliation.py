@@ -1,9 +1,11 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
+
+import discord
+import pytest
 
 import src.bot as bot_module
-import pytest
 
 pytestmark = pytest.mark.usefixtures("mock_play_cards")
 
@@ -29,9 +31,9 @@ class FakeChannel:
         return self.message
 
 
-@pytest.mark.parametrize("tracking_scope", ["official", "capper"])
+@pytest.mark.parametrize("tracking_scope,forum", [("official", False), ("capper", False), ("official", True)])
 def test_reconcile_open_play_reactions_settles_owner_reaction(
-    monkeypatch, load_settlement, load_presentation, tracking_scope,
+    monkeypatch, load_settlement, load_presentation, tracking_scope, forum,
 ):
     message = SimpleNamespace(
         id=500,
@@ -43,6 +45,12 @@ def test_reconcile_open_play_reactions_settles_owner_reaction(
         message.edited = kwargs
 
     message.edit = edit
+    channel = FakeChannel(message)
+    if forum:
+        channel = Mock(spec=discord.ForumChannel, id=100)
+        thread = Mock(spec=discord.Thread, id=500, parent_id=100)
+        thread.fetch_message.return_value = message
+        channel.guild.get_thread.return_value = thread
     plays = [{"id": 42, "user_id": 7, "status": "open", "message_id": "500", "tracking_scope": tracking_scope}]
     users = [{"id": 7, "discord_user_id": "123"}]
     settlements = []
@@ -60,7 +68,7 @@ def test_reconcile_open_play_reactions_settles_owner_reaction(
     load_presentation()
     load_settlement(bang_notifications=bang)
     settled_count = asyncio.run(
-        bot_module.reconcile_open_play_reactions(plays, users, [FakeChannel(message)])
+        bot_module.reconcile_open_play_reactions(plays, users, [channel])
     )
 
     assert settled_count == 1

@@ -139,6 +139,33 @@ def test_approved_ballot_uses_team_identity_rating_and_vote_units(monkeypatch, y
     cog.staff_alert.assert_not_awaited()
 
 
+def test_official_forum_creates_one_post_with_card_tail_and_saved_thread():
+    cog = make_cog()
+    forum = Mock(spec=discord.ForumChannel, id=100, guild=SimpleNamespace(id=123))
+    forum.flags.require_tag = False
+    thread = SimpleNamespace(id=800)
+    forum.create_thread.return_value = SimpleNamespace(thread=thread, message=SimpleNamespace(id=800, channel=thread))
+    cog.resolve_channel.return_value = forum
+    cog.official.create_play_record.return_value.update(
+        legs=1, user_name="Private capper", team_name="Wolves vs Suns " * 10,
+    )
+    asyncio.run(cog.publish_approved(
+        message(), {"legs": [{"selection": "Wolves ML", "odds": 150}]},
+        {"units": 2, "stars": None, "counts": {}}, slip=b"slip",
+    ))
+    forum.create_thread.assert_awaited_once()
+    sent = forum.create_thread.await_args.kwargs
+    assert "#7" in sent["name"] and "Wolves vs Suns" in sent["name"]
+    assert "Private capper" not in sent["name"] and len(sent["name"]) <= 100
+    assert sent["content"] == f"<@&{module.HIGHROLLER_ROLE_ID}>"
+    assert sent["allowed_mentions"].to_dict() == {"roles": [module.HIGHROLLER_ROLE_ID], "parse": []}
+    assert sent["embed"].image.url == f"attachment://{sent['file'].filename}"
+    assert sent["view"].children[0].custom_id == "pm:tail:7"
+    cog.official.attach_message_id.assert_called_once_with(7, 800)
+    assert cog.store.finish.call_args.kwargs["official_channel_id"] == "800"
+    assert cog.store.finish.call_args.kwargs["official_message_id"] == "800"
+
+
 @pytest.mark.parametrize("yes,no", [(0, 0), (2, 0), (2, 3)])
 def test_rejected_ballot_never_reads_or_posts_a_bet(monkeypatch, yes, no):
     monkeypatch.setattr(module, "GUILD_ID", 123)

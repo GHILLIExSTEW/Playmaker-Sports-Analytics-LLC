@@ -217,14 +217,15 @@ async function mockApi(page: Page, options: { state?: string; kind?: string; fee
     } else if (rpc === 'public_capper_directory') {
       await route.fulfill({ json: picks.map((pick) => ({ name: pick.capper, avatar_url: profiles.get(pick.capper)?.avatar_url ?? null })) })
     } else if (rpc === 'public_settled_results') {
+      await route.fulfill({ json: [] })
+    } else if (rpc === 'current_capper_record_results') {
       await route.fulfill({ json: [
         { created_at: '2026-10-06T19:00:00Z', settled_at: '2026-10-06T23:00:00Z',
           sport: 'NFL', capper: 'First Capper', selection: 'Past selection', odds: 150, units: 1.25, status: 'win', net_units: 1.88, tracking_scope: 'capper', capper_record: true, avatar_url: null },
         { created_at: '2026-10-06T19:00:00Z', settled_at: '2026-10-06T23:00:00Z',
           sport: 'NFL', capper: 'First Capper', selection: 'Invalid 10u play', odds: 235125, units: 10, status: 'win', net_units: 23512.5, tracking_scope: 'capper', capper_record: true, avatar_url: null },
+        ...(options.teamResults ?? []),
       ] })
-    } else if (rpc === 'public_capper_settled_results') {
-      await route.fulfill({ json: options.teamResults ?? [] })
     } else if (rpc === 'member_profiles') {
       await route.fulfill({ json: [{ age_verified_at: '2026-10-01T00:00:00Z', created_at: '2026-10-01T00:00:00Z',
         display_name: 'Saved Member', public_handle: 'saved-member', avatar_url: null, public_profile_enabled: true,
@@ -292,7 +293,7 @@ for (const mobile of [false, true]) {
     await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Cappers', exact: true }).click()
     await expect(page).toHaveURL(/\/cappers$/)
     await expect(page.getByRole('heading', { level: 1, name: 'Our cappers.' })).toBeVisible()
-    await expect(page.getByText('Meet the cappers. Compare their settled records, then visit a profile for current picks, performance trends, and results.')).toBeVisible()
+    await expect(page.getByText(/Records reset January 1 \(Eastern\)/)).toBeVisible()
     await expect(page.locator('.capper-card')).toHaveCount(2)
     await expect(page.locator('.hero-section, .results-section, .method-section, .membership-promo')).toHaveCount(0)
     if (mobile) await expect(page.getByRole('button', { name: 'Toggle navigation' })).toHaveAttribute('aria-expanded', 'false')
@@ -384,7 +385,7 @@ test('public history requests wait until a route needs them', async ({ page }) =
   await mockApi(page)
   const historyRequests: string[] = []
   page.on('request', (request) => {
-    if (/\/rpc\/public_(capper_directory|settled_results|capper_settled_results)/.test(request.url())) {
+    if (/\/rpc\/(public_capper_directory|public_settled_results|current_capper_record_results)/.test(request.url())) {
       historyRequests.push(request.url())
     }
   })
@@ -833,7 +834,7 @@ test('capper profile separates authored plays from team plays tailed with a thum
   ] })
   const profileRequests: string[] = []
   page.on('request', (request) => {
-    if (/\/rpc\/public_(settled_results|capper_settled_results)/.test(request.url())) {
+    if (/\/rpc\/(public_settled_results|current_capper_record_results)/.test(request.url())) {
       profileRequests.push(request.url())
     }
   })
@@ -842,14 +843,41 @@ test('capper profile separates authored plays from team plays tailed with a thum
   await expect(breakdown).toContainText('Authored plays')
   await expect(breakdown.locator('article').nth(0)).toContainText('1-0')
   await expect(breakdown.locator('article').nth(0)).toContainText('1 settled · +1.88u')
-  await expect(breakdown).toContainText('Tailed with thumbs-up')
+  await expect(breakdown).toContainText('Tailed separately')
   await expect(breakdown.locator('article').nth(1)).toContainText('0-1')
   await expect(breakdown.locator('article').nth(1)).toContainText('1 settled · -1u')
   await expect(page.locator('.capper-profile-results')).toContainText('Tailed · thumbs-up')
   await page.locator('.capper-profile-results').getByText('Capper insight', { exact: true }).click()
   await expect(page.locator('.capper-profile-results')).toContainText('Saved team writeup')
-  expect(profileRequests).toHaveLength(2)
+  expect(profileRequests).toHaveLength(1)
   expect(profileRequests.every((url) => new URL(url).searchParams.get('capper') === 'eq.First Capper')).toBe(true)
+})
+
+test('individual record resets in an open tab at Eastern New Year without resetting team history', async ({ page }) => {
+  await page.clock.install({ time: new Date('2027-01-01T04:59:30Z') })
+  await mockApi(page)
+  const play = { created_at: '2026-12-30T12:00:00Z', settled_at: '2027-01-01T04:58:00Z',
+    sport: 'NFL', capper: 'First Capper', selection: 'December winner', odds: 100, units: 1,
+    status: 'win', net_units: 1, tracking_scope: 'capper', capper_record: true, record_type: 'authored' }
+  let newYear = false
+  await page.route('**/rpc/current_capper_record_results*', route => route.fulfill({ json: newYear ? [] : [play] }))
+  await page.route('**/rpc/public_settled_results*', route => route.fulfill({ json: [
+    { ...play, tracking_scope: 'official', capper_record: false, capper: 'Official Playmaker Picks', selection: 'December team winner' },
+  ] }))
+  await page.goto('/')
+  const card = page.locator('.capper-card').filter({ hasText: 'First Capper' })
+  await expect(card).toContainText('1 settled plays · 1-0')
+  await card.getByRole('link').click()
+  await expect(page.locator('.capper-profile-results')).toContainText('December winner')
+  newYear = true
+  await page.clock.fastForward(30_000)
+  await expect(page.getByText(/2027 individual record/)).toBeVisible()
+  await expect(page.locator('.capper-profile-results')).toContainText('No settled results yet.')
+  await expect(page.locator('.capper-profile-metrics')).toContainText('Record0-0')
+  await page.getByRole('link', {name:'All cappers', exact:true}).click()
+  await expect(card).toContainText('0 settled plays · 0-0')
+  await page.getByRole('link', {name:'Playmaker Picks home'}).click()
+  await expect(page.getByRole('table', {name:'Verified settled results'})).toContainText('December team winner')
 })
 
 for (const [name, expiresAt, elapsed] of [

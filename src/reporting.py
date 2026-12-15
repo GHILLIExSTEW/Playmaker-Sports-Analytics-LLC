@@ -608,7 +608,7 @@ class Reporting(commands.Cog):
             channels = []
             for name, channel_id in dict.fromkeys(self.settlement_channels()):
                 channel = await self.resolve_channel(channel_id, name)
-                if isinstance(channel, discord.TextChannel) and channel.guild.id == interaction.guild.id:
+                if isinstance(channel, (discord.TextChannel, discord.ForumChannel)) and channel.guild.id == interaction.guild.id:
                     channels.append(channel)
             view = ResultsView(interaction.user.id, rows, users, sports, " · ".join(labels), channels)
             await interaction.followup.send(embed=await view.embed(interaction), view=view if rows else None, ephemeral=True)

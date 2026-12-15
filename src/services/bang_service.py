@@ -11,6 +11,13 @@ def deliveries(play_id: int) -> list[dict]:
     return supabase_service.select("play_bang_notifications", "*", {"play_id": play_id}).data or []
 
 
+def published_channel_id(ballot_message_id: str) -> int | None:
+    rows = supabase_service.select(
+        "capper_ballots", "official_channel_id", {"message_id": ballot_message_id},
+    ).data
+    return int(rows[0]["official_channel_id"]) if rows and rows[0]["official_channel_id"] else None
+
+
 def recent_plays() -> list[dict]:
     response = supabase_service._execute(
         lambda: supabase_service._ensure_client().table("plays")

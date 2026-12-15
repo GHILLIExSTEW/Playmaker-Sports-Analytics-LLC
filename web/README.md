@@ -325,8 +325,16 @@ bucket. Images up to 10 MB are resized to 512px and converted to WebP;
 each owner can manage only their own avatar folder. HTTPS image URLs remain
 an alternative. Clearing the upload and image URL restores the default avatar.
 
-Each capper has a URL at `/cappers/<slug>` with their settled record, cumulative
-net-unit graph, sport-by-sport net graph, and full results ledger. Capper net
+Each capper has a URL at `/cappers/<slug>` with their current Eastern calendar year's
+settled record, cumulative net-unit graph, sport-by-sport net graph, and individual results ledger.
+Apply [the annual records migration](../supabase/migrations/20261213044000_annual_capper_records.sql)
+before deploying the website. `current_capper_record_results()` serves the homepage,
+directory and profiles; the official team ledger and open picks do not reset.
+The year follows first settlement, including on reopen/regrade. The migration seeds
+existing settled plays from their saved settlement timestamps. The private
+`capper_annual_totals` view retains correctable totals by user ID, year and record type
+from the settlement ledger without a January batch job. Later years' tracking-start
+changes do not change a closed year's eligibility. Capper net
 units are calculated from posted stake and odds; personal capper plays over 3u
 are excluded from public history. New capper submissions are limited to 3u.
 To show a

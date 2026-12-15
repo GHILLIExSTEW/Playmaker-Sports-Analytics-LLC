@@ -7,7 +7,8 @@ from collections.abc import Awaitable, Callable
 import discord
 from discord.ext import commands
 
-from src.config import FREE_PLAY_ROLE_ID, FREE_PLAYS_CHANNEL_ID, HIGHROLLER_ROLE_ID, ROOKIE_ROLE_ID
+from src.config import FREE_PLAY_ROLE_ID, FREE_PLAYS_CHANNEL_ID, HIGHROLLER_ROLE_ID, OFFICIAL_CHANNEL_ID, ROOKIE_ROLE_ID
+from src.play_channels import find_play_message, prepare_play_edit
 from src.play_settlement import SETTLEABLE_STATUSES
 from src.services.official_play_service import OfficialPlayService
 from src.services.play_features_service import PlayFeaturesService
@@ -82,6 +83,16 @@ def build_engagement_view(play_id: int, tails: int) -> discord.ui.View:
     return view
 
 
+async def send_play_card(channel, payload: dict, **kwargs) -> discord.Message:
+    if isinstance(channel, discord.ForumChannel):
+        if channel.flags.require_tag:
+            raise RuntimeError("Disable required tags in the Official Picks forum before publishing.")
+        title = OfficialPlayService.open_play_label({**payload, "id": payload["play_id"], "user_name": None})
+        post = await channel.create_thread(name=title, **kwargs)
+        return post.message
+    return await channel.send(**kwargs)
+
+
 def capper_play_mentions(*, free_play: bool = False) -> dict:
     """Ping the Rookie role on capper plays and the Free Plays role on free-channel posts."""
     role_ids = [ROOKIE_ROLE_ID]
@@ -137,6 +148,7 @@ class PlayPresentation(commands.Cog):
                         kwargs["embed"].set_image(url=f"attachment://{attachment.filename}")
             await hook.edit_message(message.id, **kwargs)
         else:
+            await prepare_play_edit(message)
             await message.edit(**kwargs)
 
     async def publish_play_message(
@@ -172,10 +184,10 @@ class PlayPresentation(commands.Cog):
                 embed.clear_fields()
                 embed.description = None
                 embed.set_image(url=f"attachment://{file.filename}")
-                return await channel.send(embed=embed, file=file)
+                return await send_play_card(channel, payload, embed=embed, file=file)
             finally:
                 file.close()
-        return await channel.send(embed=embed)
+        return await send_play_card(channel, payload, embed=embed)
 
     async def publish_capper_free_play(
         self, guild: discord.Guild, author: discord.abc.User, payload: dict, *, slip: bytes,
@@ -248,12 +260,11 @@ class PlayPresentation(commands.Cog):
     async def fetch_guild_message(self, guild: discord.Guild | None, message_id: int) -> discord.Message | None:
         if guild is None:
             return None
-        for channel in guild.text_channels:
-            try:
-                return await channel.fetch_message(message_id)
-            except (discord.NotFound, discord.Forbidden):
-                continue
-        return None
+        forum = guild.get_channel(OFFICIAL_CHANNEL_ID)
+        channels: list[discord.TextChannel | discord.ForumChannel] = list(guild.text_channels)
+        if isinstance(forum, discord.ForumChannel):
+            channels.insert(0, forum)
+        return await find_play_message(channels, message_id)
 
     async def refresh_play_card(self, guild: discord.Guild | None, play_id: int) -> None:
         try:

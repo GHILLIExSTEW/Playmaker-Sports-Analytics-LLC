@@ -1427,14 +1427,17 @@ def test_submission_notice_explains_acknowledgement_and_seeds_handshake(monkeypa
         text = notice.edit.call_args.kwargs["content"]
         assert module.ACKNOWLEDGEMENT_EMOJI in text
         assert "Unacknowledged posts are deleted" in text
-        assert "this READ FIRST thread is read-only" in text
-        assert "Replies and discussion are enabled." in text
+        assert "This READ FIRST thread is read-only" in text
+        assert f"one post per slip** in <#{module.CAPPER_BALLOT_CHANNEL_ID}>" in text
+        assert f"Do not submit in <#{module.OFFICIAL_CHANNEL_ID}>" in text
+        assert "The bot creates a thread there for each approved pick" in text
+        assert "Confirm play details" in text and "Open form" in text
         assert "Lakers-Celtics" in text
         assert "the body may be blank" in text
-        assert "The first three official picks authored per Eastern day need no " in text
-        assert "each additional pick needs one other active capper's approval." in text
+        assert "first 3 official picks per Eastern day (4 for" in text
+        assert "Each extra pick needs one other active capper's approval." in text
         assert "three team plays daily (Eastern)" not in text
-        assert len(text) <= 2000
+        assert len(text.encode("utf-16-le")) // 2 <= 2000
         notice.add_reaction.assert_awaited_once_with(module.ACKNOWLEDGEMENT_EMOJI)
         reply.delete.assert_awaited_once()
     asyncio.run(check())

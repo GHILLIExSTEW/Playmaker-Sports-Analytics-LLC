@@ -10,6 +10,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from src.config import CONFIRMATION_CHANNEL_ID
+from src.play_channels import find_play_message
 from src.services.official_play_service import SETTLEABLE_STATUSES, OfficialPlayService, PlayAlreadySettled
 from src.services.play_features_service import PlayFeaturesService
 from src.services.play_service import PlayService
@@ -83,13 +84,21 @@ class PlaySettlement(commands.Cog):
         if payload.member is not None and getattr(payload.member, "bot", False):
             return
         result = self.reaction_results.get(str(payload.emoji))
-        if result is None or payload.channel_id not in {channel_id for _, channel_id in self.channel_settings()}:
+        if result is None:
+            return
+        settings = dict(self.channel_settings())
+        direct = payload.channel_id in settings.values()
+        if not direct and (payload.channel_id != payload.message_id or not settings.get("OFFICIAL_CHANNEL_ID")):
             return
         try:
             play = await asyncio.to_thread(self.official.get_play_for_message, payload.message_id)
             if not play or play.get("status") not in SETTLEABLE_STATUSES:
                 return
             channel = self.bot.get_channel(payload.channel_id) or await self.bot.fetch_channel(payload.channel_id)
+            if not direct and (
+                not isinstance(channel, discord.Thread) or channel.parent_id != settings["OFFICIAL_CHANNEL_ID"]
+            ):
+                return
             reactor = payload.member or self.bot.get_user(payload.user_id) or await self.bot.fetch_user(payload.user_id)
             if not self.user_can_settle(reactor, str(play.get("discord_user_id")), getattr(channel, "guild", None)):
                 logger.info(
@@ -116,13 +125,7 @@ class PlaySettlement(commands.Cog):
             owner_id = discord_user_ids.get(str(play["user_id"]))
             if not owner_id or owner_id == "None":
                 continue
-            message = None
-            for channel in channels:
-                try:
-                    message = await channel.fetch_message(int(play["message_id"]))
-                    break
-                except (discord.NotFound, discord.Forbidden):
-                    continue
+            message = await find_play_message(channels, int(play["message_id"]))
             if message is None:
                 continue
             result = None

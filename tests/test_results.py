@@ -240,6 +240,23 @@ def test_links_only_lookup_channels_member_can_read_and_verify_post():
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("visible,parent_id,linked", [(True, 100, True), (False, 100, False), (True, 200, False)])
+def test_results_link_only_readable_official_forum_posts(visible, parent_id, linked):
+    async def check():
+        forum = Mock(spec=discord.ForumChannel, id=100)
+        forum.permissions_for.return_value = SimpleNamespace(view_channel=visible, read_message_history=True)
+        thread = Mock(spec=discord.Thread, id=501, parent_id=parent_id)
+        forum.guild.get_thread.return_value = thread
+        url = "https://discord.com/channels/123/501/501"
+        thread.fetch_message.return_value = SimpleNamespace(jump_url=url)
+        view = ResultsView(42, [play()], USERS, SPORTS, "All", [forum])
+        embed = await view.embed(interaction())
+        assert (url in embed.fields[0].value) is linked
+        if not linked:
+            thread.fetch_message.assert_not_awaited()
+    asyncio.run(check())
+
+
 def test_missing_post_omits_link_without_losing_result():
     async def check():
         channel = SimpleNamespace(

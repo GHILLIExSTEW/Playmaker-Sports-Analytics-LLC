@@ -11,9 +11,10 @@ from zoneinfo import ZoneInfo
 import discord
 from discord.ext import commands
 
-from src.config import CAPPER_RECORD_CHANNEL_ID, GUILD_ID, OFFICIAL_CHANNEL_ID
+from src.config import CAPPER_RECORD_CHANNEL_ID, GUILD_ID, LEGACY_OFFICIAL_CHANNEL_ID
 from src.datetime_utils import parse_iso_datetime
 from src.forum_health import CheckedForum
+from src.play_channels import prepare_play_edit
 from src.services.supabase_service import supabase_service
 
 EASTERN = ZoneInfo("America/New_York")
@@ -332,7 +333,7 @@ class ReviewRecords:
         if not play:
             return
         deliveries = await asyncio.to_thread(self.store.deliveries, int(play["id"]))
-        targets = [(int(record["ballot"].get("official_channel_id") or OFFICIAL_CHANNEL_ID), play["message_id"])]
+        targets = [(int(record["ballot"].get("official_channel_id") or LEGACY_OFFICIAL_CHANNEL_ID), play["message_id"])]
         for delivery in deliveries:
             if delivery["message_id"] is None:
                 raise RuntimeError("Result announcement delivery is uncertain; reconcile it before evidence expiry.")
@@ -363,6 +364,7 @@ class ReviewRecords:
             if len(public_summary) > 3900:
                 files.append(discord.File(BytesIO(public_summary.encode("utf-8")), filename=f"play-{play['id']}-summary.txt"))
             try:
+                await prepare_play_edit(message)
                 await message.edit(embed=embed, attachments=files, allowed_mentions=discord.AllowedMentions.none())
             finally:
                 for file in files:

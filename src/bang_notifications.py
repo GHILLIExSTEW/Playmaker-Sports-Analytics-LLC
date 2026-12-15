@@ -9,7 +9,11 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from src.administration import can_change_settings
-from src.config import GUILD_ID, HIGHROLLER_ROLE_ID, OFFICIAL_CHANNEL_ID, TEST_CHANNEL_ID, WINNING_SLIPS_CHANNEL_ID
+from src.config import (
+    GUILD_ID, HIGHROLLER_ROLE_ID, LEGACY_OFFICIAL_CHANNEL_ID, OFFICIAL_CHANNEL_ID, TEST_CHANNEL_ID,
+    WINNING_SLIPS_CHANNEL_ID,
+)
+from src.play_channels import play_thread
 from src.services import bang_service
 from src.services.official_play_service import OfficialPlayService
 from src.services.settlement_service import SettlementService
@@ -120,11 +124,13 @@ class BangNotifications(commands.Cog):
         self._locks: dict[int, asyncio.Lock] = {}
 
     def target(self) -> tuple[str, int | None, int | None]:
-        if TEST_CHANNEL_ID is not None and TEST_CHANNEL_ID in {OFFICIAL_CHANNEL_ID, WINNING_SLIPS_CHANNEL_ID}:
+        if TEST_CHANNEL_ID is not None and TEST_CHANNEL_ID in {
+            OFFICIAL_CHANNEL_ID, LEGACY_OFFICIAL_CHANNEL_ID, WINNING_SLIPS_CHANNEL_ID,
+        }:
             raise RuntimeError("TEST_CHANNEL_ID must not be an Official Picks or Winning Slips channel.")
         if self.get_testing():
             return "TEST_CHANNEL_ID", TEST_CHANNEL_ID, None
-        if WINNING_SLIPS_CHANNEL_ID == OFFICIAL_CHANNEL_ID:
+        if WINNING_SLIPS_CHANNEL_ID in {OFFICIAL_CHANNEL_ID, LEGACY_OFFICIAL_CHANNEL_ID}:
             raise RuntimeError("Official Picks and Winning Slips must be separate channels.")
         return "WINNING_SLIPS_CHANNEL_ID", WINNING_SLIPS_CHANNEL_ID, HIGHROLLER_ROLE_ID
 
@@ -141,6 +147,12 @@ class BangNotifications(commands.Cog):
             raise RuntimeError("The bot's server membership is unavailable.")
         permissions = channel.permissions_for(guild.me)
         needed = ("view_channel", "read_message_history", "send_messages", "embed_links", "attach_files")
+        if isinstance(channel, discord.ForumChannel):
+            if name != "OFFICIAL_CHANNEL_ID":
+                raise RuntimeError(f"{name} must be a message channel, not a forum.")
+            if channel.flags.require_tag:
+                raise RuntimeError("Disable required tags in the Official Picks forum before publishing.")
+            needed += ("send_messages_in_threads",)
         missing = [permission for permission in needed if not getattr(permissions, permission)]
         if missing:
             raise RuntimeError(f"{name} is missing bot permissions: {', '.join(missing)}.")
@@ -163,7 +175,7 @@ class BangNotifications(commands.Cog):
             if not self.get_testing():
                 if channel_id == OFFICIAL_CHANNEL_ID:
                     raise RuntimeError("Official Picks and Winning Slips must be separate channels.")
-                await self.checked_channel(guild, OFFICIAL_CHANNEL_ID, "OFFICIAL_CHANNEL_ID")
+                await self.checked_channel(guild, OFFICIAL_CHANNEL_ID, "OFFICIAL_CHANNEL_ID", ping=True)
             await self.checked_channel(guild, channel_id, name, ping=role_id is not None)
             await asyncio.to_thread(bang_service.stale, self.get_testing(), TEST_CHANNEL_ID)
         except Exception as exc:
@@ -247,6 +259,26 @@ class BangNotifications(commands.Cog):
                 )
                 return False
 
+    async def source_channel_id(self, play: dict, *, is_test: bool) -> int:
+        if is_test:
+            if not TEST_CHANNEL_ID:
+                raise RuntimeError("TEST_CHANNEL_ID is not configured.")
+            return TEST_CHANNEL_ID
+        if play.get("ballot_message_id"):
+            saved = await asyncio.to_thread(bang_service.published_channel_id, play["ballot_message_id"])
+            if saved:
+                return saved
+        target = await self.resolve_channel(OFFICIAL_CHANNEL_ID, "OFFICIAL_CHANNEL_ID", required=True)
+        if not isinstance(target, discord.ForumChannel):
+            return target.id
+        thread = await play_thread(target, int(play["message_id"]))
+        if thread is not None:
+            return thread.id
+        # Older cards predate per-ballot channel tracking.
+        if not LEGACY_OFFICIAL_CHANNEL_ID:
+            raise RuntimeError("LEGACY_OFFICIAL_CHANNEL_ID is not configured.")
+        return LEGACY_OFFICIAL_CHANNEL_ID
+
     async def deliver(
         self, guild: discord.Guild, channel, play: dict, source: discord.Message | None,
         role_id: int | None, *, attempt_id: str | None = None,
@@ -254,20 +286,22 @@ class BangNotifications(commands.Cog):
         play_id, file, send_started = int(play["id"]), None, False
         try:
             if source is None:
-                source_name = "TEST_CHANNEL_ID" if self.get_testing() else "OFFICIAL_CHANNEL_ID"
-                source_id = TEST_CHANNEL_ID if self.get_testing() else OFFICIAL_CHANNEL_ID
-                source_channel = await self.checked_channel(guild, source_id, source_name)
+                source_id = await self.source_channel_id(play, is_test=self.get_testing())
+                source_url = f"https://discord.com/channels/{guild.id}/{source_id}/{play['message_id']}"
+                source_channel = await self.resolve_channel(source_id, "BANG source", required=True)
+                if source_channel.guild.id != guild.id:
+                    raise RuntimeError("The saved BANG source belongs to another server.")
                 try:
                     source = await source_channel.fetch_message(int(play["message_id"]))
                 except discord.NotFound:
                     await self.staff_alert(f"bang_source:{play_id}", f"Play #{play_id}'s original card is missing. BANG will link to its saved message without an image.")
+            else:
+                source_url = source.jump_url
             if source is not None and source.id != int(play["message_id"]):
                 raise RuntimeError("BANG source does not match the play's tracked message.")
             legs = await asyncio.to_thread(self.official.get_play_legs, play_id)
             file = await play_card_service.file(play, guild, source=source, legs=legs)
             image_url = f"attachment://{file.filename}"
-            source_channel_id = TEST_CHANNEL_ID if self.get_testing() else OFFICIAL_CHANNEL_ID
-            source_url = source.jump_url if source else f"https://discord.com/channels/{guild.id}/{source_channel_id}/{play['message_id']}"
             embed = build_bang_embed(play, source_url, self.bot.user, image_url)
             embed.clear_fields()
             if attempt_id is None:
@@ -308,10 +342,8 @@ class BangNotifications(commands.Cog):
         message = await channel.fetch_message(int(record["message_id"]))
         if self.bot.user is None or message.author.id != self.bot.user.id:
             raise RuntimeError("The tracked BANG is not owned by this bot.")
-        source_url = (
-            f"https://discord.com/channels/{guild.id}/"
-            f"{TEST_CHANNEL_ID if record['is_test'] else OFFICIAL_CHANNEL_ID}/{play['message_id']}"
-        )
+        source_id = await self.source_channel_id(play, is_test=record["is_test"])
+        source_url = f"https://discord.com/channels/{guild.id}/{source_id}/{play['message_id']}"
         file = await play_card_service.file(
             {**play, "status": displayed_status(play)}, guild, source=message,
             legs=await asyncio.to_thread(self.official.get_play_legs, int(play["id"])),

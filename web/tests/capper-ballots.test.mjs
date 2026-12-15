@@ -179,4 +179,48 @@ test('team and capper ledgers remain separate and ballot claims are durable', as
   assert.equal((await db.query('select * from public.public_settled_results()')).rows
     .filter((row) => row.analysis !== '').length, 2)
   await db.exec('reset role')
+
+  await load('../../supabase/migrations/20261128050000_capper_tracking_start_dates.sql')
+  await t.test('Eastern annual records retain original-year corrections and keep the archive private', async () => {
+    const { year } = (await db.query("select extract(year from now() at time zone 'America/New_York')::int as year")).rows[0]
+    await db.exec(`
+      update public.tracking_display_settings set starts_at='2000-01-01T05:00Z';
+      insert into public.users(id,discord_user_id,display_name) values (4,'444','Annual');
+      insert into public.plays(id,user_id,sport_id,units,legs,odds,status,message_id,created_at,settled_at,tracking_scope)
+      values (11,4,1,2,1,150,'win','111','${year-1}-12-31T23:00Z','${year}-01-01T04:59:59Z','capper');
+    `)
+    await load('../../supabase/migrations/20261213044000_annual_capper_records.sql')
+    await db.exec(`
+      insert into public.plays(id,user_id,sport_id,units,legs,odds,status,message_id,created_at,settled_at,tracking_scope)
+      values (12,4,1,2,1,150,'partial','112','${year-1}-12-31T23:00Z','${year}-01-01T05:00:00Z','capper'),
+             (13,4,1,1,1,100,'void','113','${year}-01-01T05:00Z','${year}-01-01T05:30Z','capper');
+    `)
+    const totals = async () => (await db.query(`select record_year, settled_plays::int, wins::int, losses::int,
+      voids::int, partials::int, net_units::float from public.capper_annual_totals where capper_id=4 order by record_year`)).rows
+    const previous = {record_year:year-1, settled_plays:1, wins:1, losses:0, voids:0, partials:0, net_units:3}
+    const current = {record_year:year, settled_plays:2, wins:0, losses:0, voids:1, partials:1, net_units:1.5}
+    assert.deepEqual(await totals(), [previous, current])
+    await db.exec("update public.plays set status='open',settled_at=null where id=11")
+    assert.deepEqual(await totals(), [current])
+    await db.exec("update public.plays set status='loss',settled_at=now() where id=11")
+    const corrected = {...previous, wins:0, losses:1, net_units:-2}
+    assert.deepEqual(await totals(), [corrected, current])
+    await db.exec(`insert into public.capper_tracking_settings(user_id,starts_at) values (4,'${year+1}-01-01')`)
+    assert.deepEqual(await totals(), [corrected])
+    await db.exec('delete from public.capper_tracking_settings where user_id=4')
+    assert.deepEqual(await totals(), [corrected, current])
+    assert.deepEqual((await db.query(`select capper_id, record_type, units::float, net_units::float
+      from public.capper_record_entries where play_id=8 order by capper_id`)).rows, [
+      {capper_id:1, record_type:'authored', units:2, net_units:2},
+      {capper_id:3, record_type:'tailed', units:1, net_units:1},
+    ])
+    await db.exec('set role anon')
+    assert.deepEqual((await db.query(`select status from public.current_capper_record_results()
+      where capper='Annual' order by status`)).rows, [{status:'partial'}, {status:'void'}])
+    assert.equal((await db.query(`select count(*)::int as n from public.public_settled_results()
+      where tracking_scope='official' and not capper_record`)).rows[0].n, 4)
+    await assert.rejects(db.query('select * from public.capper_annual_totals'), /permission denied/)
+    await assert.rejects(db.query('select * from public.capper_record_entries'), /permission denied/)
+    await db.exec('reset role')
+  })
 })

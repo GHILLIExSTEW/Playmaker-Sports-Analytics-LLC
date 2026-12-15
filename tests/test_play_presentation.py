@@ -436,12 +436,32 @@ def test_refresh_database_failure_alerts_explicitly():
 def test_fetch_message_skips_missing_and_forbidden_channels():
     presentation = cog()
     found = object()
-    guild = SimpleNamespace(text_channels=[
+    guild = SimpleNamespace(get_channel=Mock(return_value=None), text_channels=[
         SimpleNamespace(fetch_message=AsyncMock(side_effect=http_error())),
         SimpleNamespace(fetch_message=AsyncMock(return_value=found)),
     ])
     assert asyncio.run(presentation.fetch_guild_message(guild, 500)) is found
     assert asyncio.run(presentation.fetch_guild_message(None, 500)) is None
+
+
+def test_archived_official_post_is_found_by_starter_id_and_reopened_for_edit():
+    presentation = cog()
+    forum = Mock(spec=discord.ForumChannel, id=100)
+    thread = Mock(spec=discord.Thread, id=500, parent_id=100, archived=True, locked=False)
+    card = SimpleNamespace(id=500, channel=thread, edit=AsyncMock())
+    thread.fetch_message.return_value = card
+    guild = SimpleNamespace(
+        get_channel=Mock(return_value=forum), text_channels=[],
+        get_thread=Mock(return_value=None), fetch_channel=AsyncMock(return_value=thread),
+    )
+    forum.guild = guild
+    found = asyncio.run(presentation.fetch_guild_message(guild, 500))
+    assert found is card
+    guild.fetch_channel.assert_awaited_once_with(500)
+    thread.edit.assert_not_awaited()
+    asyncio.run(presentation.edit_play_message(found, content="Updated"))
+    assert thread.edit.await_args.kwargs["archived"] is False
+    card.edit.assert_awaited_once_with(content="Updated")
 
 
 def test_repost_send_failure_closes_file_and_preserves_original():

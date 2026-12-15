@@ -13,7 +13,7 @@ from discord.ext import commands, tasks
 from src.config import CAPPER_BALLOT_CHANNEL_ID, GUILD_ID, HIGHROLLER_ROLE_ID, OFFICIAL_CHANNEL_ID
 from src.capper_chat_votes import ChatVoteCoordinator
 from src.services.ballot_vote_service import POLICY_VERSION, ballot_rating
-from src.play_presentation import build_engagement_view, build_play_embed
+from src.play_presentation import build_engagement_view, build_play_embed, send_play_card
 from src.services.image_play_service import BallotUnreadable, ImagePlayService, image_play_service
 from src.services.official_play_service import OfficialPlayService
 from src.services.play_service import PlayService
@@ -316,7 +316,8 @@ class CapperBallots(commands.Cog):
                 raise ValueError("The team play reservation crossed midnight Eastern; staff must reconcile before publication.")
             if self.get_testing():
                 raise ValueError("Official publication is disabled in testing mode.")
-            published = await channel.send(
+            published = await send_play_card(
+                channel, payload,
                 content=f"<@&{HIGHROLLER_ROLE_ID}>",
                 allowed_mentions=discord.AllowedMentions(
                     everyone=False, users=False, roles=[discord.Object(id=HIGHROLLER_ROLE_ID)], replied_user=False,
@@ -329,7 +330,7 @@ class CapperBallots(commands.Cog):
         await asyncio.to_thread(self.official.attach_message_id, payload["play_id"], published.id)
         await asyncio.to_thread(
             self.store.finish, message.id, "published", official_message_id=str(published.id),
-            official_channel_id=str(channel.id),
+            official_channel_id=str(published.channel.id if isinstance(channel, discord.ForumChannel) else channel.id),
         )
         return payload
 

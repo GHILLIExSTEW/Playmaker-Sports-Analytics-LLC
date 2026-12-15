@@ -11,13 +11,16 @@ from src.config import (
     CONFIRMATION_CHANNEL_ID,
     DISCORD_TOKEN,
     IMAGE_INPUT_CHANNEL_ID,
+    LEGACY_OFFICIAL_CHANNEL_ID,
     OFFICIAL_CHANNEL_ID,
 )
+from src.play_channels import find_play_message
 from src.services.supabase_service import supabase_service
 
 CHANNEL_SETTINGS = (
     ("CONFIRMATION_CHANNEL_ID", CONFIRMATION_CHANNEL_ID),
     ("OFFICIAL_CHANNEL_ID", OFFICIAL_CHANNEL_ID),
+    ("LEGACY_OFFICIAL_CHANNEL_ID", LEGACY_OFFICIAL_CHANNEL_ID),
     ("IMAGE_INPUT_CHANNEL_ID", IMAGE_INPUT_CHANNEL_ID),
 )
 
@@ -63,11 +66,10 @@ async def on_ready():
 
             found = None
             for name, channel in channels:
-                try:
-                    found = (name, await channel.fetch_message(int(play["message_id"])))
+                message = await find_play_message([channel], int(play["message_id"]))
+                if message is not None:
+                    found = (name, message)
                     break
-                except (discord.NotFound, discord.Forbidden):
-                    continue
             if found is None:
                 print("   SKIPPED: message not found in any searched channel")
                 continue

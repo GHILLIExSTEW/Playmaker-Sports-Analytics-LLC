@@ -18,7 +18,7 @@ from discord.ext import commands, tasks
 from src.capper_ballots import BALLOT_CLEANUP_TIME, CapperBallots
 from src.config import (
     CAPPER_BALLOT_CHANNEL_ID, CAPPER_RECORD_CHANNEL_ID, CONFIRMATION_CHANNEL_ID,
-    FREE_PLAYS_CHANNEL_ID, GUILD_ID, TRACKER_ROLE_ID,
+    FREE_PLAYS_CHANNEL_ID, GUILD_ID, OFFICIAL_CHANNEL_ID, TRACKER_ROLE_ID,
 )
 from src.interaction_views import PreparedModalView
 from src.forum_health import CheckedForum
@@ -39,30 +39,29 @@ TAIL = "\N{THUMBS UP SIGN}"
 ACKNOWLEDGEMENT_THREAD_ID = 1565183972244201622
 ACKNOWLEDGEMENT_EMOJI = "\N{HANDSHAKE}"
 SUBMISSION_NOTICE = (
-    "Before submitting a capper slip\n\n"
-    f"React with {ACKNOWLEDGEMENT_EMOJI} BEFORE posting. Unacknowledged posts are deleted; "
-    "the bot DMs you this link. Acknowledge, then submit a fresh post. Use a separate ballot post for each slip; "
-    "this READ FIRST thread is read-only. Replies and discussion are enabled.\n\n"
-    "Title with teams or players (e.g. Lakers-Celtics). "
-    "Attach one static JPEG, PNG or WebP image (max 10 MB); the body may be blank. Confirm details and times "
-    "after posting. Crop/redact names, account IDs, balances and barcodes before uploading.\n\n"
-    "Images are sent to OpenAI for extraction (inference, not training); verify extracted details. "
-    "Completed reviews are copied to private owner records at 3 AM Eastern, then deleted here. "
-    "Archives are removed 365 days after bet resolution; unresolved records remain protected. "
-    "Discord and processor backups or other people's copies may persist.\n\n"
-    "The author chooses an official stake from 1u to 3u in 0.25u steps. Official picks are singles "
-    "(negative odds or up to +350), 2-leg parlays up to +500, or 3-leg parlays below +500, submitted "
-    "before the earliest event starts. The first three official picks authored per Eastern day need no "
-    "peer approval; each additional pick needs one other active capper's approval. A randomly selected daily "
-    "lead capper gets one extra approval-free slot, but still must meet every objective rule. "
-    "Tailing is optional and is never recorded. Each capper's record includes only their own authored picks; "
-    "the team total counts each official pick once at the author's stake. "
-    "Nonqualifying plays are not posted automatically; the author may opt in to Free Plays above 0u and up to 1.5u "
-    "in 0.25u steps. "
-    "Variable or tiered DFS payouts are not priced from their headline multiplier; only a clearly confirmed "
-    "fixed whole-entry payout is converted to odds. "
-    "Capper, bet, approval and result summaries remain for statistics.\n\n"
-    "For access, corrections or deletion requests, contact the server owner or support@playmakersportsanalytics.com."
+    "**How to submit an official pick**\n"
+    f"1. React with {ACKNOWLEDGEMENT_EMOJI} to **this message** before posting. This READ FIRST thread is read-only. "
+    "Unacknowledged posts are deleted. If that happens, follow the bot's DM, react here and post again.\n"
+    f"2. Create **one post per slip** in <#{CAPPER_BALLOT_CHANNEL_ID}>. Title it with teams or players "
+    "(e.g. Lakers-Celtics). Attach one static JPEG, PNG or WebP (max 10 MB); the body may be blank. "
+    "Hide names, account IDs, balances and barcodes first. Approved cards show your slip to members.\n"
+    "3. In your post, tap **Confirm play details**, then **Open form** within 3 minutes. "
+    "Check every leg, odds and earliest start time. Enter 1u to 3u in 0.25u steps. "
+    "Submit and get any required approval before the first event starts.\n\n"
+    f"**Do not submit in <#{OFFICIAL_CHANNEL_ID}>.** The bot creates a thread there for each approved pick. "
+    "Discuss the pick there. Tailing is optional and does not count as approval.\n\n"
+    "**Official rules**\n"
+    "- Singles: negative odds or up to +350. Two legs: up to +500 combined. Three legs: below +500 combined. No 4+ legs.\n"
+    "- DFS: only fixed whole-entry payouts convert to odds, not variable or tiered payouts.\n"
+    "- No peer approval for your first 3 official picks per Eastern day (4 for the randomly chosen daily lead). "
+    "Each extra pick needs one other active capper's approval. All odds rules still apply.\n"
+    "- Each pick counts once for the team at your stake and only on your record as the author.\n"
+    "- If eligible, opt in to Free Plays (0.25u to 1.5u in 0.25u steps). Nothing posts automatically to Free Plays.\n\n"
+    "**Privacy**\n"
+    "Images go to OpenAI for extraction, not training. At 3 AM Eastern, completed reviews move to private owner "
+    "records and are deleted here. Unresolved records stay protected. Archives expire 365 days after resolution. "
+    "Capper, bet, approval and result summaries remain for stats. Discord and processor backups or others' copies may persist.\n"
+    "Access, corrections or deletion: contact the owner or support@playmakersportsanalytics.com."
 )
 
 

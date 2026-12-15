@@ -339,6 +339,27 @@ def test_reaction_outside_configured_channels_is_ignored(load_settlement):
     cog.official.get_play_for_message.assert_not_called()
 
 
+@pytest.mark.parametrize("parent_id,message_id,accepted", [(101, 500, True), (102, 500, False), (101, 501, False)])
+def test_only_official_forum_starters_receive_reaction_grades(load_settlement, parent_id, message_id, accepted):
+    cog = make_cog(
+        load_settlement, channel_settings=lambda: [("OFFICIAL_CHANNEL_ID", 101)],
+        user_can_settle=Mock(return_value=True),
+    )
+    thread = Mock(spec=discord.Thread, id=500, parent_id=parent_id)
+    cog.bot = Mock(user=SimpleNamespace(id=999), get_channel=Mock(return_value=thread))
+    cog.official.get_play_for_message.return_value = {"id": 7, "status": "open", "discord_user_id": "42"}
+    payload = SimpleNamespace(
+        user_id=42, member=SimpleNamespace(id=42, bot=False), emoji="✅", channel_id=500, message_id=message_id,
+    )
+    asyncio.run(cog.handle_reaction(payload))
+    if accepted:
+        cog.official.settle_play.assert_called_once_with(7, "win")
+        cog.bang_notifications.assert_awaited_once_with(thread.fetch_message.return_value, 7)
+    else:
+        cog.official.settle_play.assert_not_called()
+    cog.staff_alert.assert_not_awaited()
+
+
 @pytest.mark.parametrize("emoji,result", [("✅", "win"), ("❌", "loss"), ("🅿️", "void"), ("🌓", "partial")])
 def test_live_reactions_synchronize_bang_after_authorized_settlement(load_settlement, emoji, result):
     message = SimpleNamespace(id=500)

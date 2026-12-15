@@ -219,6 +219,32 @@ def test_corrections_update_existing_message_without_ping_and_rewin_does_not_dup
     env.channels[101].send.assert_awaited_once()
 
 
+def test_background_win_and_correction_link_saved_official_thread(env, monkeypatch):
+    env.play["ballot_message_id"] = "456"
+    select = Mock(return_value=SimpleNamespace(data=[{"official_channel_id": "500"}]))
+    monkeypatch.setattr(bang_service.supabase_service, "select", select)
+    thread = Mock(spec=discord.Thread, id=500, guild=env.guild, parent_id=111)
+    env.channels[500] = thread
+    env.source.jump_url = "https://discord.com/channels/123/500/500"
+    thread.fetch_message.return_value = env.source
+    assert asyncio.run(env.cog.send(None, 7))
+    thread.fetch_message.assert_awaited_once_with(500)
+    assert env.source.jump_url in env.channels[101].send.await_args.kwargs["embed"].description
+    env.play["status"] = "loss"
+    assert asyncio.run(env.cog.send(None, 7))
+    assert env.source.jump_url in env.messages[(101, 1001)].edit.await_args.kwargs["embed"].description
+    env.channels[101].send.assert_awaited_once()
+
+
+def test_unmapped_old_card_uses_original_text_channel_after_forum_switch(env, monkeypatch):
+    monkeypatch.setattr(module, "OFFICIAL_CHANNEL_ID", 600)
+    monkeypatch.setattr(module, "LEGACY_OFFICIAL_CHANNEL_ID", 111)
+    env.channels[600] = Mock(spec=discord.ForumChannel, id=600, guild=env.guild)
+    assert asyncio.run(env.cog.send(None, 7))
+    env.channels[111].fetch_message.assert_awaited_once_with(500)
+    assert env.source.jump_url in env.channels[101].send.await_args.kwargs["embed"].description
+
+
 def test_previously_misclassified_capper_bang_is_corrected(env):
     asyncio.run(env.cog.send(env.source, 7))
     env.play["tracking_scope"] = "capper"

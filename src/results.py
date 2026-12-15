@@ -6,6 +6,7 @@ from datetime import date, datetime
 
 import discord
 
+from src.play_channels import find_play_message
 from src.services.play_features_service import (
     EASTERN, SETTLED_RESULTS, SPORT_NAMES, capped_tail_play, normalize_sport_slug, record_summary, settled_time,
     signed_units, unique_published,
@@ -127,16 +128,9 @@ class ResultsView(discord.ui.View):
     async def embed(self, interaction: discord.Interaction) -> discord.Embed:
         links = {}
         for play in self.rows[self.page * PAGE_SIZE:(self.page + 1) * PAGE_SIZE]:
-            for channel in self.channels:
-                permissions = channel.permissions_for(interaction.user)
-                if not permissions.view_channel or not permissions.read_message_history:
-                    continue
-                try:
-                    message = await channel.fetch_message(int(play["message_id"]))
-                except (discord.NotFound, discord.Forbidden):
-                    continue
+            message = await find_play_message(self.channels, int(play["message_id"]), viewer=interaction.user)
+            if message is not None:
                 links[int(play["id"])] = message.jump_url
-                break
         return build_results_embed(self.rows, self.users, self.sports, self.label, self.page, links)
 
     async def change_page(self, interaction: discord.Interaction, delta: int) -> None:
