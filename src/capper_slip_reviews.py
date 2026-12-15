@@ -42,11 +42,11 @@ SUBMISSION_NOTICE = (
     "**How to submit an official pick**\n"
     f"1. React with {ACKNOWLEDGEMENT_EMOJI} to **this message** before posting. This READ FIRST thread is read-only. "
     "Unacknowledged posts are deleted. If that happens, follow the bot's DM, react here and post again.\n"
-    f"2. Create **one post per slip** in <#{CAPPER_BALLOT_CHANNEL_ID}>. Title it with teams or players "
-    "(e.g. Lakers-Celtics). Attach one static JPEG, PNG or WebP (max 10 MB); the body may be blank. "
+    f"2. Create **one post per slip** in <#{CAPPER_BALLOT_CHANNEL_ID}>. Title it with your stake and pick "
+    "(e.g. 1.5u Lakers ML). Attach one static JPEG, PNG or WebP (max 10 MB); the body may be blank. "
     "Hide names, account IDs, balances and barcodes first. Approved cards show your slip to members.\n"
     "3. In your post, tap **Confirm play details**, then **Open form** within 3 minutes. "
-    "Check every leg, odds and earliest start time. Enter 1u to 3u in 0.25u steps. "
+    "Check every leg, odds and earliest start time. Your title stake (1u-3u, 0.25u steps) is pre-filled. "
     "Submit and get any required approval before the first event starts.\n\n"
     f"**Do not submit in <#{OFFICIAL_CHANNEL_ID}>.** The bot creates a thread there for each approved pick. "
     "Discuss the pick there. Tailing is optional and does not count as approval.\n\n"
@@ -93,9 +93,13 @@ def review_embed(row: dict) -> discord.Embed:
         embed.set_image(url=f"attachment://{row['review']['image_filename']}")
     if row.get("policy_version") == "slip-v3":
         decision = row.get("decision") or {}
+        try:
+            stake = f"{float(parsed.get('units')):g}u"
+        except (TypeError, ValueError):
+            stake = "Not set yet - enter it in the confirmation form"
         embed.add_field(
-            name="Author-selected stake" if row.get("event_starts_at") else "Stake shown on slip (unconfirmed)",
-            value=f"{float(parsed.get('units', 0)):g}u | Each capper records only plays they author",
+            name="Author-selected stake" if row.get("event_starts_at") else "Stake from post title (unconfirmed)",
+            value=f"{stake} | Each capper records only plays they author",
             inline=False,
         )
         if not row.get("event_starts_at"):
@@ -204,10 +208,11 @@ class SlipConfirmation(discord.ui.Modal, title="Confirm your play"):
             label="When does the earliest event start? (Eastern)",
             placeholder="Tonight 7:30 PM  |  Sat 1pm  |  Oct 22 8:15 PM", default=default_start, max_length=40,
         )
+        units = row["review"]["parsed"].get("units")
         self.units = discord.ui.TextInput(
             label="Your official stake (1-3u, in 0.25u steps)",
             placeholder="For example: 1.5",
-            default=str(row["review"]["parsed"].get("units") or ""),
+            default=f"{units:g}" if isinstance(units, float) else str(units or ""),
             max_length=6,
         )
         payout = (row["review"]["parsed"].get("entry_payout") or {}).get("multiplier")
@@ -332,6 +337,7 @@ class CapperSlipReviews(commands.Cog):
         self.review_locks: dict[int, asyncio.Lock] = {}
         self.discovery_locks: dict[int, asyncio.Lock] = {}
         self.intake_ids: set[int] = set()
+        self.capper_notices: set[int] = set()
         self.prompt_edits: dict[int, tuple] = {}
         self.needs_reconciliation = True
         self.records = ReviewRecords(bot, resolve_channel)
@@ -601,6 +607,12 @@ class CapperSlipReviews(commands.Cog):
             await self.queue_intake(thread.id)
 
     @commands.Cog.listener()
+    async def on_thread_update(self, before: discord.Thread, after: discord.Thread) -> None:
+        if (after.guild.id == GUILD_ID and after.parent_id == CAPPER_BALLOT_CHANNEL_ID
+                and before.name != after.name):
+            await self.queue_intake(after.id)
+
+    @commands.Cog.listener()
     async def on_raw_thread_delete(self, payload: discord.RawThreadDeleteEvent) -> None:
         if payload.guild_id != GUILD_ID or payload.parent_id != CAPPER_BALLOT_CHANNEL_ID:
             return
@@ -657,9 +669,17 @@ class CapperSlipReviews(commands.Cog):
     async def intake_worker(self) -> None:
         async def consume(thread_id: int) -> None:
             try:
-                if self.publisher.get_testing() or not self.submission_notice_ready:
+                if self.publisher.get_testing():
                     return
                 if await asyncio.to_thread(self.store.find, thread_id, columns="message_id"):
+                    return
+                if not self.submission_notice_ready:
+                    await self.notify_blocked_post(
+                        thread_id,
+                        "The bot received this post, but slip intake is paused while staff fix the ballot forum "
+                        "setup (they have been alerted). It will be processed here automatically once fixed; "
+                        "you do not need to repost.",
+                    )
                     return
                 thread = await self.publisher.resolve_channel(thread_id, "capper intake thread", required=True)
                 if (not isinstance(thread, discord.Thread) or thread.guild.id != GUILD_ID
@@ -671,6 +691,11 @@ class CapperSlipReviews(commands.Cog):
             except Exception as exc:
                 logger.exception("slip_event_intake_failed thread=%s", thread_id)
                 await self.publisher.staff_alert("slip_event_intake", f"Slip intake failed: {str(exc)[:1500]}")
+                await self.notify_blocked_post(
+                    thread_id,
+                    "The bot received this post but could not process it yet (staff have been alerted). "
+                    "It retries automatically every few minutes; you do not need to repost.",
+                )
             finally:
                 self.queued_ids.discard(thread_id)
                 self.intake_queue.task_done()
@@ -907,7 +932,7 @@ class CapperSlipReviews(commands.Cog):
                     f"[Slip review update]({prompt.jump_url})", allowed_mentions=discord.AllowedMentions.none(), **kwargs,
                 )
 
-    async def fail(self, message_id: int, reason: str) -> None:
+    async def fail(self, message_id: int, reason: str, *, notify_author: bool = True) -> None:
         logger.error("slip_review_failed message=%s reason=%s", message_id, reason)
         try:
             await asyncio.to_thread(self.store.fail, message_id, reason[:1500])
@@ -928,6 +953,16 @@ class CapperSlipReviews(commands.Cog):
                 f"Slip review {message_id} failed: {reason[:800]}. Its saved state is {row['state']}; "
                 "no Free Play was sent. Reconcile before retrying.",
             )
+            return
+        if row.get("policy_version") == OBJECTIVE_POLICY_VERSION:
+            # Objective-policy slips never auto-post to Free Plays; the capper submits a fresh post instead.
+            await self.publisher.staff_alert(
+                f"slip:{message_id}",
+                f"Slip review {message_id} failed: {reason[:800]}. Nothing was posted (not official, no Free Play); "
+                "the capper can submit a fresh post.",
+            )
+            if notify_author:
+                await self.notify_failed_review(row, reason)
             return
         if FREE_PLAYS_CHANNEL_ID is None:
             await self.publisher.staff_alert(
@@ -963,6 +998,37 @@ class CapperSlipReviews(commands.Cog):
             f"Slip review {message_id} failed: {reason[:800]}. Posted as regular capper Free Play "
             f"#{play_id}, not an official pick: {message.jump_url}",
         )
+
+    async def notify_failed_review(self, row: dict, reason: str) -> None:
+        review = row.get("review") or {}
+        try:
+            thread = await self.publisher.resolve_channel(
+                int(review["source_channel_id"]), "failed capper review thread", required=True,
+            )
+            if not isinstance(thread, discord.Thread) or thread.parent_id != CAPPER_BALLOT_CHANNEL_ID:
+                return
+            self.capper_notices.add(thread.id)
+            await thread.send(
+                f"<@{review['author_id']}>, this slip review stopped and was not posted: {reason[:300]} "
+                "Staff were alerted. Submit a fresh post to try again.",
+                allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=int(review["author_id"]))]),
+            )
+        except Exception:
+            logger.exception("slip_failure_author_notice_failed message=%s", row.get("message_id"))
+
+    async def notify_blocked_post(self, thread_id: int, text: str) -> None:
+        """Tell the capper in their post why nothing happened, once per post while this process runs."""
+        if thread_id == ACKNOWLEDGEMENT_THREAD_ID or thread_id in self.capper_notices:
+            return
+        try:
+            thread = await self.publisher.resolve_channel(thread_id, "blocked capper post", required=True)
+            if (not isinstance(thread, discord.Thread) or thread.guild.id != GUILD_ID
+                    or thread.parent_id != CAPPER_BALLOT_CHANNEL_ID):
+                return
+            self.capper_notices.add(thread_id)
+            await thread.send(text, allowed_mentions=discord.AllowedMentions.none())
+        except Exception:
+            logger.exception("slip_blocked_post_notice_failed thread=%s", thread_id)
 
     async def valid_source(self, channel, row: dict) -> bool:
         try:
@@ -1093,22 +1159,41 @@ class CapperSlipReviews(commands.Cog):
         if not images:
             await self.reject_intake(message, "Attach one readable slip image to the opening post.")
             return
+        stake = ImagePlayService.extract_units_from_text(thread.name)
+        if stake is None:
+            stake_error = "Put your stake in the post title (1u to 3u in 0.25u steps), e.g. `1.5u Devils PL`."
+        elif error := PlayService.validate_official_units(stake):
+            stake_error = f"The {stake:g}u stake in your post title is not allowed. {error}"
+        else:
+            stake_error = None
+        if stake_error:
+            await self.reject_intake(
+                message, stake_error, retry="Edit the post title to fix it; the bot rechecks automatically.",
+                title=thread.name,
+            )
+            return
         if thread.locked:
             raise RuntimeError(f"New slip thread {thread.id} is locked; staff must unlock it.")
         if thread.archived:
             await thread.edit(archived=False, reason="Prepare capper slip confirmation")
         await self.intake(message, images)
 
-    async def reject_intake(self, message, reason: str) -> None:
-        fingerprint = hashlib.sha256(json.dumps({
+    async def reject_intake(
+        self, message, reason: str, *, retry: str = "Edit this opening post to correct it, or submit a fresh post.",
+        title: str | None = None,
+    ) -> None:
+        fingerprint_data = {
             "text": message.content,
             "edited": message.edited_at.isoformat() if message.edited_at else None,
             "attachments": [str(item.id) for item in message.attachments],
-        }, sort_keys=True).encode("utf-8")).hexdigest()
+        }
+        if title is not None:
+            fingerprint_data["title"] = title
+        fingerprint = hashlib.sha256(json.dumps(fingerprint_data, sort_keys=True).encode("utf-8")).hexdigest()
         forum_id = str(message.channel.parent_id) if isinstance(message.channel, discord.Thread) else None
         if await asyncio.to_thread(self.store.claim_invalid, message.id, fingerprint, reason, forum_id):
             await message.channel.send(
-                f"<@{message.author.id}>, {reason} Edit this opening post to correct it, or submit a fresh post.",
+                f"<@{message.author.id}>, {reason} {retry}",
                 allowed_mentions=discord.AllowedMentions.none(),
             )
 
@@ -1151,6 +1236,9 @@ class CapperSlipReviews(commands.Cog):
                 self.publisher.images.extract_play, f"data:image/png;base64,{encoded}", message.content,
                 require_readable=True, allow_missing_odds=True,
             )
+            title_stake = ImagePlayService.extract_units_from_text(review["post_title"])
+            if title_stake is not None:
+                parsed["units"] = title_stake
             review["parsed"] = parsed
             await asyncio.to_thread(self.store.update_review, message.id, review=review)
             row = {"message_id": str(message.id), "policy_version": "slip-v3", "review": review}
@@ -1172,12 +1260,18 @@ class CapperSlipReviews(commands.Cog):
             finally:
                 file.close()
         except Exception as exc:
-            await self.fail(message.id, str(exc))
-            await message.channel.send(
-                f"<@{message.author.id}>, slip review could not be prepared: {str(exc)[:500]}. "
-                "Correct the slip and submit a fresh image.",
-                allowed_mentions=discord.AllowedMentions.none(),
+            detail = (
+                f"{str(exc)[:500].rstrip('.')}. Correct the slip and submit a fresh post." if isinstance(exc, ValueError)
+                else "the bot hit an error (staff have been alerted). Submit a fresh post to try again."
             )
+            self.capper_notices.add(message.channel.id)
+            try:
+                await self.fail(message.id, str(exc), notify_author=False)
+            finally:
+                await message.channel.send(
+                    f"<@{message.author.id}>, slip review could not be prepared: {detail}",
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
         finally:
             self.intake_ids.discard(message.id)
 

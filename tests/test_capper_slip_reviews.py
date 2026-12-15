@@ -1269,6 +1269,7 @@ def forum_channel():
 def review_thread(thread_id=500):
     thread = Mock(spec=discord.Thread)
     thread.id, thread.parent_id = thread_id, module.CAPPER_BALLOT_CHANNEL_ID
+    thread.name = "1u Wolves ML"
     thread.guild = SimpleNamespace(id=123)
     thread.archived, thread.locked = False, False
     thread.fetch_message = AsyncMock()
@@ -1323,6 +1324,144 @@ def test_submission_acknowledgement_is_required_before_image_intake(monkeypatch,
             assert module.ACKNOWLEDGEMENT_EMOJI in member.send.call_args.args[0]
             cog.store.register.assert_not_called()
             cog.publisher.images.extract_play.assert_not_called()
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(("title", "problem"), [
+    ("New Jersey Devils", "Put your stake in the post title"),
+    ("4u Devils PL", "The 4u stake in your post title is not allowed."),
+    ("1.1u Devils PL", "0.25u increments"),
+    ("1.5u Devils PL", None),
+])
+def test_post_title_stake_is_required_before_image_intake(monkeypatch, title, problem):
+    async def check():
+        cog, _, _ = make_cog(monkeypatch)
+        forum, thread = forum_channel(), review_thread()
+        thread.name, thread.send = title, AsyncMock()
+        thread.fetch_message.return_value = SimpleNamespace(
+            id=500, created_at=datetime.now(timezone.utc), author=SimpleNamespace(id=42, bot=False),
+            content="", edited_at=None, attachments=[SimpleNamespace(id=700, content_type="image/png")],
+            channel=thread,
+        )
+        cog.store.claim_invalid.return_value = True
+        cog.intake = AsyncMock()
+        await cog.discover_thread(forum, thread, since=datetime(2026, 1, 1, tzinfo=timezone.utc))
+        if problem is None:
+            cog.intake.assert_awaited_once()
+            thread.send.assert_not_awaited()
+            return
+        cog.intake.assert_not_awaited()
+        assert problem in thread.send.call_args.args[0]
+        assert "Edit the post title" in thread.send.call_args.args[0]
+        first = cog.store.claim_invalid.call_args.args[1]
+        thread.name = "Devils PL"
+        await cog.discover_thread(forum, thread, since=datetime(2026, 1, 1, tzinfo=timezone.utc))
+        assert cog.store.claim_invalid.call_args.args[1] != first
+    asyncio.run(check())
+
+
+def test_renaming_a_ballot_post_requeues_it(monkeypatch):
+    async def check():
+        cog, _, _ = make_cog(monkeypatch)
+        before, after = review_thread(), review_thread()
+        after.name = "1.5u Wolves ML"
+        await cog.on_thread_update(before, before)
+        assert cog.intake_queue.empty()
+        await cog.on_thread_update(before, after)
+        assert cog.intake_queue.qsize() == 1
+    asyncio.run(check())
+
+
+def slip_source(channel):
+    raw = BytesIO()
+    Image.new("RGB", (10, 10), "white").save(raw, format="JPEG")
+    image = SimpleNamespace(id=700, size=len(raw.getvalue()), content_type="image/jpeg",
+                            url="https://cdn/slip", read=AsyncMock(return_value=raw.getvalue()))
+    source = SimpleNamespace(
+        id=500, author=SimpleNamespace(id=42), content="", attachments=[image],
+        edited_at=None, channel=channel, jump_url="https://discord.com/channels/123/500/500",
+        created_at=datetime.now(timezone.utc), guild=SimpleNamespace(filesize_limit=10 * 1024 * 1024),
+    )
+    return source, image
+
+
+@pytest.mark.parametrize(("title", "shown", "prefill"), [
+    (None, "Not set yet", ""), ("1.5u Wolves ML", "1.5u", "1.5"),
+])
+def test_slip_without_units_still_prompts_and_title_stake_prefills_form(monkeypatch, title, shown, prefill):
+    async def check():
+        cog, channel, _ = make_cog(monkeypatch)
+        if title:
+            channel = review_thread()
+            channel.name, channel.send = title, AsyncMock()
+        source, image = slip_source(channel)
+        cog.publisher.images.extract_play.return_value = {
+            "units": None, "legs": [{"selection": "Wolves ML", "odds": 100}],
+        }
+        channel.send.return_value = SimpleNamespace(id=900)
+        await cog.intake(source, [image])
+        cog.store.fail.assert_not_called()
+        assert "Confirm play details" in str(channel.send.call_args.kwargs["view"].children)
+        assert shown in channel.send.call_args.kwargs["embed"].fields[0].value
+        review = cog.store.update_review.call_args_list[0].kwargs["review"]
+        modal = SlipConfirmation(cog, {"message_id": "500", "review": review})
+        assert modal.units.default == prefill
+    asyncio.run(check())
+
+
+def test_intake_failure_always_tells_capper_even_if_failure_bookkeeping_breaks(monkeypatch):
+    async def check():
+        cog, channel, _ = make_cog(monkeypatch)
+        source, image = slip_source(channel)
+        cog.publisher.images.extract_play.side_effect = RuntimeError("vision outage")
+        cog.store.fail.side_effect = RuntimeError("database down")
+        with pytest.raises(RuntimeError, match="database down"):
+            await cog.intake(source, [image])
+        sent = channel.send.call_args.args[0]
+        assert sent.startswith("<@42>, slip review could not be prepared")
+        assert "staff have been alerted" in sent and "vision outage" not in sent
+    asyncio.run(check())
+
+
+def test_objective_review_failure_tells_author_and_never_posts_free_play(monkeypatch):
+    async def check():
+        cog, _, _ = make_cog(monkeypatch)
+        row = saved_row()
+        row.update(state="failed", policy_version="slip-v3")
+        row["review"]["source_channel_id"] = "500"
+        cog.store.get.return_value = row
+        cog.store.fail.side_effect = lambda *_: None
+        thread = review_thread()
+        thread.send = AsyncMock()
+        cog.publisher.resolve_channel.return_value = thread
+        await cog.fail(500, "Original slip was edited or deleted.")
+        cog.store.claim_personal_free_play.assert_not_called()
+        cog.publish_free_play.assert_not_awaited()
+        assert "Nothing was posted" in cog.publisher.staff_alert.call_args.args[1]
+        assert thread.send.call_args.args[0].startswith("<@42>, this slip review stopped and was not posted")
+    asyncio.run(check())
+
+
+def test_blocked_intake_tells_capper_once_in_their_post(monkeypatch):
+    async def check():
+        cog, _, _ = make_cog(monkeypatch)
+        cog.checked_forum.resolve = AsyncMock(return_value=forum_channel())
+        paused, broken = review_thread(), review_thread(501)
+        paused.send, broken.send = AsyncMock(), AsyncMock()
+        cog.submission_notice_ready = False
+        cog.publisher.resolve_channel.return_value = paused
+        for _ in range(2):
+            await cog.queue_intake(paused.id)
+            await cog.intake_worker.coro(cog)
+        paused.send.assert_awaited_once()
+        assert "slip intake is paused" in paused.send.call_args.args[0]
+        cog.submission_notice_ready = True
+        cog.discover_thread = AsyncMock(side_effect=RuntimeError("boom"))
+        cog.publisher.resolve_channel.return_value = broken
+        await cog.queue_intake(broken.id)
+        await cog.intake_worker.coro(cog)
+        assert "could not process it yet" in broken.send.call_args.args[0]
+        assert "boom" in cog.publisher.staff_alert.call_args.args[1]
     asyncio.run(check())
 
 
@@ -1432,7 +1571,7 @@ def test_submission_notice_explains_acknowledgement_and_seeds_handshake(monkeypa
         assert f"Do not submit in <#{module.OFFICIAL_CHANNEL_ID}>" in text
         assert "The bot creates a thread there for each approved pick" in text
         assert "Confirm play details" in text and "Open form" in text
-        assert "Lakers-Celtics" in text
+        assert "1.5u Lakers ML" in text and "title stake" in text
         assert "the body may be blank" in text
         assert "first 3 official picks per Eastern day (4 for" in text
         assert "Each extra pick needs one other active capper's approval." in text
