@@ -1080,10 +1080,14 @@ def test_gateway_queue_is_bounded_deduplicated_and_reconciliation_is_slower(monk
         await cog.intake_worker.coro(cog)
         cog.discover_thread.assert_awaited_once_with(forum, thread)
         assert not cog.queued_ids and cog.intake_queue.empty()
+        overflow = review_thread(1100)
+        overflow.send = AsyncMock()
+        cog.publisher.resolve_channel.return_value = overflow
         for value in range(1000, 1101):
             await cog.queue_intake(value)
         assert cog.intake_queue.qsize() == 100
         cog.publisher.staff_alert.assert_awaited_once()
+        assert "recheck this post automatically" in overflow.send.call_args.args[0]
         assert cog.scan_slips.minutes == 5
     asyncio.run(check())
 
@@ -1329,6 +1333,9 @@ def test_submission_acknowledgement_is_required_before_image_intake(monkeypatch,
 
 @pytest.mark.parametrize(("title", "problem"), [
     ("New Jersey Devils", "Put your stake in the post title"),
+    ("-2u Devils PL", "The -2u stake in your post title is not allowed."),
+    ("Devils PL \u22121.25 units", "The -1.25u stake in your post title is not allowed."),
+    (".2u Devils PL", "Put your stake in the post title"),
     ("4u Devils PL", "The 4u stake in your post title is not allowed."),
     ("1.1u Devils PL", "0.25u increments"),
     ("1.5u Devils PL", None),
@@ -1462,6 +1469,43 @@ def test_blocked_intake_tells_capper_once_in_their_post(monkeypatch):
         await cog.intake_worker.coro(cog)
         assert "could not process it yet" in broken.send.call_args.args[0]
         assert "boom" in cog.publisher.staff_alert.call_args.args[1]
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("already_queued", [False, True])
+def test_testing_mode_explains_pause_once_and_allows_later_intake(monkeypatch, already_queued):
+    async def check():
+        cog, _, _ = make_cog(monkeypatch)
+        forum, thread = forum_channel(), review_thread()
+        cog.checked_forum.resolve = AsyncMock(return_value=forum)
+        cog.discover_thread = AsyncMock()
+        thread.send = AsyncMock()
+
+        async def resolve(*args, **kwargs):
+            await asyncio.sleep(0)
+            return thread
+
+        cog.publisher.resolve_channel.side_effect = resolve
+        if already_queued:
+            await cog.on_thread_create(thread)
+        cog.publisher.get_testing.return_value = True
+        if already_queued:
+            await cog.intake_worker.coro(cog)
+        else:
+            await asyncio.gather(cog.on_thread_create(thread), cog.queue_intake(thread.id))
+        thread.send.assert_awaited_once()
+        notice = thread.send.call_args.args[0]
+        assert "testing mode" in notice and "paused" in notice and "automatically" in notice
+        assert not cog.queued_ids and cog.intake_queue.empty()
+        cog.discover_thread.assert_not_awaited()
+        cog.store.register.assert_not_called()
+
+        cog.publisher.get_testing.return_value = False
+        cog.ensure_submission_notice = AsyncMock()
+        cog.forum_threads = AsyncMock(return_value=[thread])
+        cog.store.scan_state.return_value = {"started_at": "2026-01-01T00:00:00+00:00"}
+        await cog.scan_slips.coro(cog)
+        cog.discover_thread.assert_awaited_once_with(forum, thread, since=datetime(2026, 1, 1, tzinfo=timezone.utc))
     asyncio.run(check())
 
 

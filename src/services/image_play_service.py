@@ -118,10 +118,12 @@ class ImagePlayService:
 
     @staticmethod
     def extract_units_from_text(message_text: str) -> float | None:
-        text = message_text or ""
-        match = re.search(r"\bunits?\s*[:=]?\s*(\d+(?:\.\d+)?)\b", text, re.IGNORECASE)
+        text = (message_text or "").translate({0x2212: "-", 0x2013: "-", 0x2014: "-"})
+        amount = r"([+-]?\d+(?:\.\d+)?)"
+        # Match the entire signed stake before treating "units" as a label (e.g. "2 units -110").
+        match = re.search(rf"(?<![\w$./+-]){amount}\s*u(?:nits?)?\b", text, re.IGNORECASE)
         if match is None:
-            match = re.search(r"(?<![\w$])(\d+(?:\.\d+)?)\s*u(?:nits?)?\b", text, re.IGNORECASE)
+            match = re.search(rf"\bunits?\s*[:=]?\s*{amount}\b(?!\.\d)", text, re.IGNORECASE)
         return float(match.group(1)) if match else None
 
     def _extract_with_provider(

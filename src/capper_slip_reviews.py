@@ -38,11 +38,15 @@ logger = logging.getLogger("official_play_bot")
 TAIL = "\N{THUMBS UP SIGN}"
 ACKNOWLEDGEMENT_THREAD_ID = 1565183972244201622
 ACKNOWLEDGEMENT_EMOJI = "\N{HANDSHAKE}"
+TESTING_PAUSE_NOTICE = (
+    "Slip intake is paused while testing mode is on. The bot will recheck this post automatically "
+    "when testing ends. You do not need to repost."
+)
 SUBMISSION_NOTICE = (
     "**How to submit an official pick**\n"
     f"1. React with {ACKNOWLEDGEMENT_EMOJI} to **this message** before posting. This READ FIRST thread is read-only. "
     "Unacknowledged posts are deleted. If that happens, follow the bot's DM, react here and post again.\n"
-    f"2. Create **one post per slip** in <#{CAPPER_BALLOT_CHANNEL_ID}>. Title it with your stake and pick "
+    f"2. Create **one post per slip** in <#{CAPPER_BALLOT_CHANNEL_ID}>. Put your stake in the title "
     "(e.g. 1.5u Lakers ML). Attach one static JPEG, PNG or WebP (max 10 MB); the body may be blank. "
     "Hide names, account IDs, balances and barcodes first. Approved cards show your slip to members.\n"
     "3. In your post, tap **Confirm play details**, then **Open form** within 3 minutes. "
@@ -590,7 +594,10 @@ class CapperSlipReviews(commands.Cog):
         await self.scan_slips.coro(self)
 
     async def queue_intake(self, thread_id: int) -> None:
-        if thread_id in self.queued_ids or thread_id in self.intake_ids or self.publisher.get_testing():
+        if thread_id in self.queued_ids or thread_id in self.intake_ids:
+            return
+        if self.publisher.get_testing():
+            await self.notify_blocked_post(thread_id, TESTING_PAUSE_NOTICE)
             return
         try:
             self.intake_queue.put_nowait(thread_id)
@@ -599,6 +606,9 @@ class CapperSlipReviews(commands.Cog):
             logger.error("slip_intake_queue_full thread=%s", thread_id)
             await self.publisher.staff_alert(
                 "slip_intake_queue", "Slip intake queue is full. Five-minute reconciliation will recover missed posts.",
+            )
+            await self.notify_blocked_post(
+                thread_id, "Slip intake is busy. The bot will recheck this post automatically; you do not need to repost.",
             )
 
     @commands.Cog.listener()
@@ -670,6 +680,7 @@ class CapperSlipReviews(commands.Cog):
         async def consume(thread_id: int) -> None:
             try:
                 if self.publisher.get_testing():
+                    await self.notify_blocked_post(thread_id, TESTING_PAUSE_NOTICE)
                     return
                 if await asyncio.to_thread(self.store.find, thread_id, columns="message_id"):
                     return
@@ -1020,14 +1031,17 @@ class CapperSlipReviews(commands.Cog):
         """Tell the capper in their post why nothing happened, once per post while this process runs."""
         if thread_id == ACKNOWLEDGEMENT_THREAD_ID or thread_id in self.capper_notices:
             return
+        # Thread-create and starter-message events can arrive together, before channel resolution finishes.
+        self.capper_notices.add(thread_id)
         try:
             thread = await self.publisher.resolve_channel(thread_id, "blocked capper post", required=True)
             if (not isinstance(thread, discord.Thread) or thread.guild.id != GUILD_ID
                     or thread.parent_id != CAPPER_BALLOT_CHANNEL_ID):
+                self.capper_notices.discard(thread_id)
                 return
-            self.capper_notices.add(thread_id)
             await thread.send(text, allowed_mentions=discord.AllowedMentions.none())
-        except Exception:
+        except (discord.DiscordException, RuntimeError):
+            self.capper_notices.discard(thread_id)
             logger.exception("slip_blocked_post_notice_failed thread=%s", thread_id)
 
     async def valid_source(self, channel, row: dict) -> bool:
