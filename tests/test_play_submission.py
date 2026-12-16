@@ -83,13 +83,13 @@ def test_shared_free_play_channel_rejects_high_manual_and_image_stakes(monkeypat
     interaction = request()
 
     asyncio.run(cog.record_modal_play(interaction, 2, 1, [150], "Home", "Home ML", parsed()["legs"]))
-    assert "at most 1u" in interaction.followup.send.call_args.args[0]
+    assert "at most 1.5u" in interaction.followup.send.call_args.args[0]
     cog.official.create_play_record.assert_not_called()
 
     cog.official.get_play_for_message.return_value = None
     view = ConfirmImageView(cog, 42, parsed(), 8)
     asyncio.run(view.confirm.callback(interaction))
-    assert "at most 1u" in interaction.followup.send.call_args.args[0]
+    assert "at most 1.5u" in interaction.followup.send.call_args.args[0]
     cog.official.create_play_record.assert_not_called()
 
 
@@ -103,7 +103,7 @@ def test_shared_free_play_channel_rejects_high_stake_before_collecting_legs(monk
 
     asyncio.run(modal.on_submit(interaction))
 
-    assert "at most 1u" in interaction.response.send_message.call_args.args[0]
+    assert "at most 1.5u" in interaction.response.send_message.call_args.args[0]
     cog.official.save_draft_leg.assert_not_called()
 
 
@@ -254,6 +254,58 @@ def test_image_intake_opens_review_without_recording(monkeypatch):
     cog.images.extract_play.assert_called_once_with("https://cdn/slip", "2u")
 
 
+def test_free_forum_starter_review_and_confirmation_stay_in_original_thread(monkeypatch):
+    monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 1582269786027597855)
+    cog = submission()
+    cog.images.extract_play.return_value = {**parsed(), "units": None}
+    cog.official.get_play_for_message.return_value = None
+    source = message()
+    source.content = ""
+    thread = Mock(spec=discord.Thread, id=source.id, parent_id=module.FREE_PLAYS_CHANNEL_ID)
+    thread.name = "Home ML"
+    source.channel = thread
+    interaction = request()
+    interaction.channel, interaction.channel_id = thread, thread.id
+    interaction.message = SimpleNamespace(id=303, channel=thread, delete=AsyncMock())
+
+    async def check():
+        thread.fetch_message.return_value = source
+        await asyncio.gather(cog.on_thread_create(thread), cog.handle_message(source))
+        thread.send.assert_awaited_once()
+        review = thread.send.call_args.kwargs["view"]
+        await review.review_image.callback(interaction)
+        modal = interaction.response.send_modal.call_args.args[0]
+        modal.units._value = "2"
+        await modal.on_submit(interaction)
+        assert "1.5u" in interaction.response.send_message.call_args.args[0]
+        modal.units._value = "1.5"
+        await modal.on_submit(interaction)
+        confirm = interaction.response.edit_message.call_args.kwargs["view"]
+        await confirm.confirm.callback(interaction)
+
+    asyncio.run(check())
+    cog.images.extract_play.assert_called_once_with("https://cdn/slip", "Home ML")
+    record = cog.official.create_play_record.call_args.kwargs
+    assert record["tracking_scope"] == "capper" and record["free_play_thread_id"] == str(thread.id)
+    assert cog.publish_play.call_args.args[2] == ("FREE_PLAYS_CHANNEL_ID", thread.id)
+    cog.official.attach_message_id.assert_called_once_with(7, 101)
+    cog.repost_play.assert_not_awaited()
+    thread.fetch_message.assert_awaited_once_with(thread.id)
+
+
+@pytest.mark.parametrize("case", ["reply", "other_forum", "unauthorized", "testing"])
+def test_free_forum_ignores_non_submissions(monkeypatch, case):
+    monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 303)
+    cog = submission()
+    source = message()
+    source.channel = Mock(spec=discord.Thread, id=9 if case == "reply" else source.id,
+                          parent_id=304 if case == "other_forum" else 303)
+    cog.is_tracked_operator.return_value = case != "unauthorized"
+    cog.get_testing.return_value = case == "testing"
+    asyncio.run(cog.handle_message(source))
+    cog.images.extract_play.assert_not_called()
+
+
 def test_test_channel_consumes_message_without_recording(monkeypatch):
     monkeypatch.setattr(module, "TEST_CHANNEL_ID", 777)
     cog = submission()
@@ -389,7 +441,7 @@ def test_image_review_bet_can_be_edited_before_recording():
         {"selection": "Away ML", "odds": -110},
         {"selection": "Over 2.5", "odds": 120},
     ]
-    updated_view = interaction.followup.edit_message.call_args.kwargs["view"]
+    updated_view = interaction.response.edit_message.call_args.kwargs["view"]
     assert isinstance(updated_view, ConfirmImageView)
     assert updated_view.parsed is values
     cog.official.create_play_record.assert_not_called()
@@ -409,7 +461,7 @@ def test_image_edit_rejects_mismatched_selection_and_odds_counts():
 
     asyncio.run(check())
     assert "exactly one odds" in interaction.response.send_message.call_args.args[0]
-    assert interaction.followup.edit_message.call_count == 0
+    interaction.response.edit_message.assert_not_awaited()
 
 
 def test_image_edit_rejects_personal_stake_over_three_units():
@@ -424,7 +476,7 @@ def test_image_edit_rejects_personal_stake_over_three_units():
     asyncio.run(modal.on_submit(interaction))
 
     assert interaction.response.send_message.call_args.args == ("Personal capper plays cannot exceed 3 units.",)
-    interaction.followup.edit_message.assert_not_awaited()
+    interaction.response.edit_message.assert_not_awaited()
 
 
 def test_image_review_carries_owner_through_units_entry():
@@ -441,7 +493,7 @@ def test_image_review_carries_owner_through_units_entry():
         assert isinstance(modal, AutoUnitsModal) and modal.submission is cog
         modal.units._value = "2"
         await modal.on_submit(interaction)
-        confirmation = interaction.followup.edit_message.call_args.kwargs["view"]
+        confirmation = interaction.response.edit_message.call_args.kwargs["view"]
         assert confirmation.owner_id == 42 and confirmation.submission is cog
 
     asyncio.run(check())
@@ -456,7 +508,7 @@ def test_auto_units_modal_rejects_personal_stake_over_three_units():
     asyncio.run(modal.on_submit(interaction))
 
     assert interaction.response.send_message.call_args.args == ("Personal capper plays cannot exceed 3 units.",)
-    interaction.followup.edit_message.assert_not_awaited()
+    interaction.response.edit_message.assert_not_awaited()
 
 
 def test_bot_routes_submission_once_then_prefix_commands(monkeypatch):

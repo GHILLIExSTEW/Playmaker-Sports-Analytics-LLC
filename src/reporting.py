@@ -97,7 +97,7 @@ def fetch_official_tracker_rows() -> tuple[list[dict], list[dict]]:
             offset += 1000
 
     return (
-        fetch("display_plays", "id,user_id,units,odds,status,message_id,created_at,settled_at,tracking_scope,stars,team_approval"),
+        fetch("display_plays", "id,user_id,units,odds,status,message_id,free_play_thread_id,created_at,settled_at,tracking_scope,stars,team_approval"),
         fetch("users", "id,discord_user_id,display_name,username"),
     )
 

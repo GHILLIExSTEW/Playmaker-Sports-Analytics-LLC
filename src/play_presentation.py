@@ -8,7 +8,7 @@ import discord
 from discord.ext import commands
 
 from src.config import FREE_PLAY_ROLE_ID, FREE_PLAYS_CHANNEL_ID, HIGHROLLER_ROLE_ID, OFFICIAL_CHANNEL_ID, ROOKIE_ROLE_ID
-from src.play_channels import find_play_message, prepare_play_edit
+from src.play_channels import find_free_play_reply, find_play_message, prepare_play_edit
 from src.play_settlement import SETTLEABLE_STATUSES
 from src.services.official_play_service import OfficialPlayService
 from src.services.play_features_service import PlayFeaturesService
@@ -86,7 +86,8 @@ def build_engagement_view(play_id: int, tails: int) -> discord.ui.View:
 async def send_play_card(channel, payload: dict, **kwargs) -> discord.Message:
     if isinstance(channel, discord.ForumChannel):
         if channel.flags.require_tag:
-            raise RuntimeError("Disable required tags in the Official Picks forum before publishing.")
+            name = "Free Plays" if channel.id == FREE_PLAYS_CHANNEL_ID else "Official Picks"
+            raise RuntimeError(f"Disable required tags in the {name} forum before publishing.")
         title = OfficialPlayService.open_play_label({**payload, "id": payload["play_id"], "user_name": None})
         post = await channel.create_thread(name=title, **kwargs)
         return post.message
@@ -224,6 +225,14 @@ class PlayPresentation(commands.Cog):
             embed.clear_fields()
             embed.description = None
             embed.set_image(url=f"attachment://{file.filename}")
+            if isinstance(channel, (discord.ForumChannel, discord.Thread)):
+                parent_id = channel.parent_id if isinstance(channel, discord.Thread) else channel.id
+                if parent_id != FREE_PLAYS_CHANNEL_ID:
+                    raise ValueError("Capper forum cards must be posted in Free Plays.")
+                return await send_play_card(
+                    channel, payload, **capper_play_mentions(free_play=True), embed=embed, file=file,
+                    view=build_engagement_view(int(payload["play_id"]), 0),
+                )
             embed.remove_author()
             hook = await self.capper_webhook(channel)
             return await hook.send(
@@ -260,10 +269,11 @@ class PlayPresentation(commands.Cog):
     async def fetch_guild_message(self, guild: discord.Guild | None, message_id: int) -> discord.Message | None:
         if guild is None:
             return None
-        forum = guild.get_channel(OFFICIAL_CHANNEL_ID)
         channels: list[discord.TextChannel | discord.ForumChannel] = list(guild.text_channels)
-        if isinstance(forum, discord.ForumChannel):
-            channels.insert(0, forum)
+        for channel_id in (FREE_PLAYS_CHANNEL_ID, OFFICIAL_CHANNEL_ID):
+            forum = guild.get_channel(channel_id)
+            if isinstance(forum, discord.ForumChannel):
+                channels.insert(0, forum)
         return await find_play_message(channels, message_id)
 
     async def refresh_play_card(self, guild: discord.Guild | None, play_id: int) -> None:
@@ -271,7 +281,10 @@ class PlayPresentation(commands.Cog):
             play = await asyncio.to_thread(self.official._fetch_play, int(play_id))
             if not play.get("message_id"):
                 return
-            message = await self.fetch_guild_message(guild, int(play["message_id"]))
+            if play.get("free_play_thread_id"):
+                message = await find_free_play_reply(guild, play)
+            else:
+                message = await self.fetch_guild_message(guild, int(play["message_id"]))
             if message is None or self.bot.user is None:
                 return
             if message.author.id != self.bot.user.id:

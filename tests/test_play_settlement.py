@@ -360,6 +360,27 @@ def test_only_official_forum_starters_receive_reaction_grades(load_settlement, p
     cog.staff_alert.assert_not_awaited()
 
 
+@pytest.mark.parametrize("saved_thread,accepted", [("500", True), ("501", False), (None, False)])
+def test_free_forum_grade_requires_the_recorded_card_thread(load_settlement, saved_thread, accepted):
+    cog = make_cog(load_settlement, channel_settings=lambda: [("FREE_PLAYS_CHANNEL_ID", 303)],
+                   user_can_settle=Mock(return_value=True))
+    thread = Mock(spec=discord.Thread, id=500, parent_id=303)
+    cog.bot = Mock(user=SimpleNamespace(id=999), get_channel=Mock(return_value=thread))
+    cog.official.get_play_for_message.return_value = {
+        "id": 7, "status": "open", "discord_user_id": "42", "tracking_scope": "capper",
+        "free_play_thread_id": saved_thread,
+    }
+    event = SimpleNamespace(user_id=42, member=SimpleNamespace(bot=False), emoji=bot_module.WIN_REACTION,
+                            channel_id=500, message_id=600)
+    asyncio.run(cog.handle_reaction(event))
+    if accepted:
+        cog.official.settle_play.assert_called_once_with(7, "win")
+        thread.fetch_message.assert_awaited_once_with(600)
+    else:
+        cog.official.settle_play.assert_not_called()
+    cog.staff_alert.assert_not_awaited()
+
+
 @pytest.mark.parametrize("emoji,result", [("✅", "win"), ("❌", "loss"), ("🅿️", "void"), ("🌓", "partial")])
 def test_live_reactions_synchronize_bang_after_authorized_settlement(load_settlement, emoji, result):
     message = SimpleNamespace(id=500)

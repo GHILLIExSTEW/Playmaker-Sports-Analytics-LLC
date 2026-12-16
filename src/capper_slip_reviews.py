@@ -1808,7 +1808,7 @@ class CapperSlipReviews(commands.Cog):
             row = await asyncio.to_thread(self.store.get, message_id)
             message, play_id = await self.publish_personal_free_play(interaction.guild, row)
             if not await asyncio.to_thread(
-                self.store.complete_personal_free_play, message_id, message.channel.id, message.id, play_id,
+                self.store.complete_personal_free_play, message_id, FREE_PLAYS_CHANNEL_ID, message.id, play_id,
             ):
                 raise RuntimeError("The published Free Play could not be linked to its review.")
             return message, play_id

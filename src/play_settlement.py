@@ -10,7 +10,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from src.config import CONFIRMATION_CHANNEL_ID
-from src.play_channels import find_play_message
+from src.play_channels import find_free_play_reply, find_play_message
 from src.services.official_play_service import SETTLEABLE_STATUSES, OfficialPlayService, PlayAlreadySettled
 from src.services.play_features_service import PlayFeaturesService
 from src.services.play_service import PlayService
@@ -88,17 +88,29 @@ class PlaySettlement(commands.Cog):
             return
         settings = dict(self.channel_settings())
         direct = payload.channel_id in settings.values()
-        if not direct and (payload.channel_id != payload.message_id or not settings.get("OFFICIAL_CHANNEL_ID")):
+        free_forum = settings.get("FREE_PLAYS_CHANNEL_ID")
+        if not direct and not free_forum and (
+            payload.channel_id != payload.message_id or not settings.get("OFFICIAL_CHANNEL_ID")
+        ):
             return
         try:
+            channel = self.bot.get_channel(payload.channel_id)
+            if not direct:
+                channel = channel or await self.bot.fetch_channel(payload.channel_id)
+                if not isinstance(channel, discord.Thread):
+                    return
+                if channel.parent_id != free_forum and (
+                    channel.parent_id != settings.get("OFFICIAL_CHANNEL_ID") or payload.channel_id != payload.message_id
+                ):
+                    return
             play = await asyncio.to_thread(self.official.get_play_for_message, payload.message_id)
             if not play or play.get("status") not in SETTLEABLE_STATUSES:
                 return
-            channel = self.bot.get_channel(payload.channel_id) or await self.bot.fetch_channel(payload.channel_id)
-            if not direct and (
-                not isinstance(channel, discord.Thread) or channel.parent_id != settings["OFFICIAL_CHANNEL_ID"]
-            ):
-                return
+            channel = channel or await self.bot.fetch_channel(payload.channel_id)
+            if isinstance(channel, discord.Thread) and channel.parent_id == free_forum:
+                expected_thread = play.get("free_play_thread_id") or payload.message_id
+                if play.get("tracking_scope") != "capper" or channel.id != int(expected_thread):
+                    return
             reactor = payload.member or self.bot.get_user(payload.user_id) or await self.bot.fetch_user(payload.user_id)
             if not self.user_can_settle(reactor, str(play.get("discord_user_id")), getattr(channel, "guild", None)):
                 logger.info(
@@ -125,7 +137,9 @@ class PlaySettlement(commands.Cog):
             owner_id = discord_user_ids.get(str(play["user_id"]))
             if not owner_id or owner_id == "None":
                 continue
-            message = await find_play_message(channels, int(play["message_id"]))
+            message = await find_play_message(
+                channels, int(play["message_id"]), free_play_thread_id=play.get("free_play_thread_id"),
+            )
             if message is None:
                 continue
             result = None
@@ -228,6 +242,13 @@ class PlaySettlement(commands.Cog):
     def edit_view(self, play_id: int, owner_id: int, payload: dict) -> EditBetView:
         return EditBetView(self, play_id, owner_id, payload)
 
+    async def recorded_card(self, guild: discord.Guild | None, play: dict) -> discord.Message | None:
+        if not play.get("message_id"):
+            return None
+        if play.get("free_play_thread_id"):
+            return await find_free_play_reply(guild, play)
+        return await self.fetch_message(guild, int(play["message_id"]))
+
     async def handle_suggestion_click(self, interaction: discord.Interaction, play_id: int, result: str | None) -> None:
         if not self.can_manage_plays(interaction.user, interaction.guild):
             await interaction.response.send_message("Only officials or moderators can act on suggestions.", ephemeral=True)
@@ -250,7 +271,7 @@ class PlaySettlement(commands.Cog):
             embed.set_footer(text=f"Already settled as {str(exc.status).upper()}")
             await interaction.edit_original_response(embed=embed, view=None)
             return
-        message = await self.fetch_message(interaction.guild, int(current["message_id"])) if current.get("message_id") else None
+        message = await self.recorded_card(interaction.guild, current)
         await self.update_message(message, play_id, result)
         await self.bang_notifications(message, play_id)
         embed.color = RESULT_COLORS.get(result, discord.Color.blurple())
@@ -441,7 +462,7 @@ class SettleResultView(OwnerOnlyView):
                 await interaction.edit_original_response(content=f"Play #{play_id} is already settled as **{current.get('status')}**.", view=None)
                 return
             outcome = await asyncio.to_thread(self.settlement.official.settle_play, play_id, result)
-            message = await self.settlement.fetch_message(interaction.guild, int(current["message_id"])) if current.get("message_id") else None
+            message = await self.settlement.recorded_card(interaction.guild, current)
             await self.settlement.update_message(message, play_id, outcome["result"])
             await self.settlement.bang_notifications(message, play_id)
         except Exception as exc:

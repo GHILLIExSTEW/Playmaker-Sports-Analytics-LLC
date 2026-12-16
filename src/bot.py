@@ -24,7 +24,7 @@ from src.play_submission import PlaySubmission
 from src.capper_slip_reviews import CapperSlipReviews
 from src.bang_notifications import BangNotifications
 from src.research_workspace import ResearchWorkspace
-from src.config import CAPPER_CHANNEL_ID, LEGACY_OFFICIAL_CHANNEL_ID
+from src.config import CAPPER_CHANNEL_ID, FREE_PLAYS_CHANNEL_ID, LEGACY_OFFICIAL_CHANNEL_ID
 from src.play_settlement import PlaySettlement, build_suggestion_view as build_suggestion_view
 from src.play_presentation import (
     PlayPresentation,
@@ -307,6 +307,7 @@ async def tracked_operator_ids() -> set[int] | None:
 def settlement_channel_settings() -> list[tuple[str, int | None]]:
     # Reactions only count where play cards are posted, plus the official channel for cards published there.
     settings = [("OFFICIAL_CHANNEL_ID", OFFICIAL_CHANNEL_ID), play_post_target(), ("CAPPER_CHANNEL_ID", CAPPER_CHANNEL_ID)]
+    settings.append(("FREE_PLAYS_CHANNEL_ID", FREE_PLAYS_CHANNEL_ID))
     if LEGACY_OFFICIAL_CHANNEL_ID != OFFICIAL_CHANNEL_ID:
         settings.append(("LEGACY_OFFICIAL_CHANNEL_ID", LEGACY_OFFICIAL_CHANNEL_ID))
     return [(name, channel_id) for name, channel_id in dict.fromkeys(settings) if channel_id]

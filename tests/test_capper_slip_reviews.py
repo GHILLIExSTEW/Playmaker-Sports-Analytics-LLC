@@ -89,6 +89,20 @@ def make_cog(monkeypatch):
     return cog, channel, prompt
 
 
+def test_free_forum_opt_in_completes_with_claimed_parent_not_new_thread(monkeypatch):
+    cog, channel, _ = make_cog(monkeypatch)
+    row = saved_row()
+    row.update(policy_version="slip-v3", state="rejected", decision={"outcome": "rejected"})
+    cog.store.get.return_value = row
+    cog.store.complete_personal_free_play.return_value = True
+    cog.channel = AsyncMock(return_value=channel)
+    cog.publish_free_play.return_value.channel = SimpleNamespace(id=1000)
+    request = SimpleNamespace(guild_id=123, guild=cog.bot.get_guild(123), channel_id=channel.id,
+                              user=SimpleNamespace(id=42))
+    asyncio.run(cog.submit_v3_free_play(request, 500, "1"))
+    cog.store.complete_personal_free_play.assert_called_once_with(500, 300, 1000, 7)
+
+
 @pytest.mark.parametrize("size", range(2, 9))
 def test_all_support_thresholds(size):
     for yes in range(size + 1):

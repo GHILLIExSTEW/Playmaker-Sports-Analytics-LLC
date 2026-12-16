@@ -4,7 +4,9 @@ import asyncio
 import logging
 import math
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable
+from typing import TypeGuard
 
 import discord
 from discord import app_commands
@@ -14,9 +16,17 @@ from src.administration import TestFlowView, build_image_test_embed
 from src.config import CAPPER_CHANNEL_ID, FREE_PLAYS_CHANNEL_ID, OFFICIAL_ROLE_IDS, PLAY_POSTER_USER_IDS, TEST_CHANNEL_ID
 from src.services.image_play_service import BallotUnreadable, ImagePlayService, VisionBudgetDenied, image_play_service
 from src.services.official_play_service import OfficialPlayService
-from src.services.play_service import PlayService
+from src.services.play_service import MAX_FREE_PLAY_UNITS, PlayService
 
 logger = logging.getLogger("official_play_bot")
+
+
+def is_free_play_thread(channel: object) -> TypeGuard[discord.Thread]:
+    return isinstance(channel, discord.Thread) and channel.parent_id == FREE_PLAYS_CHANNEL_ID
+
+
+def is_free_play(interaction: discord.Interaction) -> bool:
+    return interaction.channel_id == FREE_PLAYS_CHANNEL_ID or is_free_play_thread(interaction.channel)
 
 
 def can_post_plays(user: discord.abc.User, is_tracked_operator: Callable[[discord.abc.User], bool]) -> bool:
@@ -72,10 +82,13 @@ class PlaySubmission(commands.Cog):
         self.announce_play = announce_play
         self.staff_alert = staff_alert
         self.images = images if images is not None else image_play_service
+        self._recent_free_posts: deque[int] = deque(maxlen=256)
 
     def submission_target(self, interaction: discord.Interaction) -> tuple[str, int | None]:
         if self.get_testing():
             return "TEST_CHANNEL_ID", TEST_CHANNEL_ID
+        if is_free_play_thread(interaction.channel):
+            return "FREE_PLAYS_CHANNEL_ID", interaction.channel_id
         if interaction.channel_id == CAPPER_CHANNEL_ID:
             return "CAPPER_CHANNEL_ID", CAPPER_CHANNEL_ID
         raise ValueError(f"Submit personal plays in <#{CAPPER_CHANNEL_ID}>. Official plays are generated from finalized slip reviews.")
@@ -84,11 +97,31 @@ class PlaySubmission(commands.Cog):
         scope = "test" if self.get_testing() else "capper"
         self.submission_target(interaction)
         user = interaction.user
-        return {
+        identity = {
             "discord_user_id": str(user.id),
             "username": user.display_name,
             "tracking_scope": scope,
         }
+        if scope == "capper" and is_free_play_thread(interaction.channel):
+            identity["free_play_thread_id"] = str(interaction.channel_id)
+        return identity
+
+    def free_play_form(self, review_message: discord.Message) -> bool:
+        return not self.get_testing() and (
+            CAPPER_CHANNEL_ID == FREE_PLAYS_CHANNEL_ID or is_free_play_thread(getattr(review_message, "channel", None))
+        )
+
+    @commands.Cog.listener()
+    async def on_thread_create(self, thread: discord.Thread) -> None:
+        if not is_free_play_thread(thread) or self.get_testing() or thread.id in self._recent_free_posts:
+            return
+        # The starter message event can arrive before Discord caches the new thread.
+        try:
+            starter = await thread.fetch_message(thread.id)
+        except discord.HTTPException as exc:
+            await self.staff_alert("free_play_intake", f"Could not read Free Plays starter {thread.id}: {exc}")
+            return
+        await self.handle_message(starter)
 
     async def handle_message(self, message: discord.Message) -> bool:
         """Return whether this message consumes routing; prefix commands stay in the bot."""
@@ -108,18 +141,28 @@ class PlaySubmission(commands.Cog):
                 logger.exception("testing_image_extract_failed message=%s", message.id)
                 await message.channel.send(f"{message.author.mention}, test image failed: {exc}", delete_after=30)
             return True
-        if message.channel.id != CAPPER_CHANNEL_ID:
+        if is_free_play_thread(message.channel):
+            free_post = True
+            if self.get_testing() or message.id != message.channel.id or message.id in self._recent_free_posts:
+                return False
+            text = f"{message.channel.name}\n{message.content}".strip()
+        elif message.channel.id != CAPPER_CHANNEL_ID:
             return False
+        else:
+            free_post = False
+            text = message.content
+        if not can_submit_play_image(message.author, self.is_tracked_operator):
+            return False
+        if free_post:
+            self._recent_free_posts.append(message.id)
         image = next((item for item in message.attachments if (item.content_type or "").startswith("image/")), None)
-        if image is None or not can_submit_play_image(message.author, self.is_tracked_operator):
+        if image is None:
+            if free_post:
+                await message.channel.send("Create a new Free Plays post with the slip image attached to the opening message.")
             return False
         try:
-            parsed = await asyncio.to_thread(self.images.extract_play, image.url, message.content)
+            parsed = await asyncio.to_thread(self.images.extract_play, image.url, text)
             parsed["image_url"] = image.url
-            await message.channel.send(
-                "User Reviewing Bet",
-                view=AutoImageView(self, message.author.id, parsed, message.id),
-            )
         except Exception as exc:
             logger.exception("automatic_image_extract_failed message=%s", message.id)
             # This channel is public: give the author something actionable, keep provider
@@ -127,15 +170,22 @@ class PlaySubmission(commands.Cog):
             reason = str(exc) if isinstance(exc, (BallotUnreadable, VisionBudgetDenied)) else (
                 "the image reader is unavailable right now. Staff have been notified"
             )
-            await message.channel.send(
-                f"{message.author.mention}, I could not read that betting image: {reason}. "
-                "You can still record it with /play.",
-                delete_after=30,
-            )
             await self.staff_alert(
                 "image_extract",
                 f"Image reading failed for {message.author.mention}'s post {message.jump_url}\n`{str(exc)[:1500]}`",
             )
+            advice = "Start a new post with a clear slip image." if free_post else "You can still record it with /play."
+            await message.channel.send(
+                f"{message.author.mention}, I could not read that betting image: {reason}. {advice}", delete_after=30,
+            )
+            return False
+        try:
+            await message.channel.send(
+                f"{message.author.mention}, review your Free Play before recording it." if free_post else "User Reviewing Bet",
+                view=AutoImageView(self, message.author.id, parsed, message.id),
+            )
+        except discord.HTTPException as exc:
+            await self.staff_alert("image_prompt", f"Could not send the review prompt for {message.jump_url}: {exc}")
         return False
 
     async def record_modal_play(
@@ -298,7 +348,7 @@ class PlayModal(discord.ui.Modal, title="Record Capper Play"):
         super().__init__()
         self.submission = submission
         if not submission.get_testing() and CAPPER_CHANNEL_ID == FREE_PLAYS_CHANNEL_ID:
-            self.units.label = "Units risked (max 1)"
+            self.units.label = f"Units risked (max {MAX_FREE_PLAY_UNITS})"
             self.units.placeholder = "Example: 1"
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
@@ -369,12 +419,16 @@ class ConfirmImageView(discord.ui.View):
             await interaction.followup.send("This image is already being recorded or its review has finished.", ephemeral=True)
             return
         self.recording = True
+        free_post = is_free_play_thread(interaction.channel)
         try:
             official = self.submission.official
-            if self.source_message_id and await asyncio.to_thread(official.get_play_for_message, self.source_message_id):
+            if free_post and (self.submission.get_testing() or self.source_message_id != interaction.channel_id):
+                await interaction.followup.send("This Free Play cannot be confirmed here or in testing mode.", ephemeral=True)
+                return
+            if not free_post and self.source_message_id and await asyncio.to_thread(official.get_play_for_message, self.source_message_id):
                 await interaction.followup.send("This image has already been recorded.", ephemeral=True)
                 return
-            if not self.submission.get_testing() and interaction.channel_id == FREE_PLAYS_CHANNEL_ID:
+            if not self.submission.get_testing() and is_free_play(interaction):
                 if error := PlayService.validate_free_play_units(self.parsed["units"]):
                     await interaction.followup.send(error, ephemeral=True)
                     return
@@ -391,12 +445,15 @@ class ConfirmImageView(discord.ui.View):
             if payload.get("error"):
                 await interaction.followup.send(payload["error"], ephemeral=True)
                 return
+            if free_post:
+                # Once saved, a failed send needs reconciliation, not another confirmation.
+                self.stop()
             payload["image_url"] = self.parsed.get("image_url")
             repost = None
-            if self.source_message_id and interaction.channel is not None:
+            if not free_post and self.source_message_id and interaction.channel is not None:
                 repost = await self.submission.repost_play(interaction.channel, self.source_message_id, payload, interaction.user)
             message = repost or await self.submission.publish_play(interaction, payload, self.submission.submission_target(interaction))
-            if repost is None and self.source_message_id and interaction.channel is not None:
+            if not free_post and repost is None and self.source_message_id and interaction.channel is not None:
                 try:
                     source = await interaction.channel.fetch_message(int(self.source_message_id))
                     await source.delete()
@@ -418,11 +475,21 @@ class ConfirmImageView(discord.ui.View):
             if interaction.message is not None:
                 await interaction.message.delete()
             self.stop()
-            if repost is None:
+            if repost is None and not free_post:
                 tracked = message
                 await self.submission.announce_play(payload, interaction.user.display_name, message, tracked)
         except Exception as exc:
             logger.exception("image_play_confirm_failed interaction=%s", interaction.id)
+            if free_post:
+                await self.submission.staff_alert(
+                    f"free_play_confirm:{interaction.channel_id}",
+                    f"Check the saved play and card for Free Plays thread {interaction.channel_id}: {str(exc)[:1000]}",
+                )
+                await interaction.followup.send(
+                    "Free Play confirmation could not finish. Staff have been notified. Please don't repost.",
+                    ephemeral=True,
+                )
+                return
             await interaction.followup.send(f"Could not record the play: {exc}", ephemeral=True)
         finally:
             self.recording = False
@@ -440,11 +507,10 @@ class EditImageBetModal(discord.ui.Modal, title="Edit Detected Bet"):
     ):
         super().__init__()
         self.submission, self.owner_id, self.parsed = submission, owner_id, parsed
-        self.source_message_id, self.review_message = source_message_id, review_message
+        self.source_message_id = source_message_id
         legs = parsed["legs"]
         self.units = discord.ui.TextInput(
-            label="Units (max 1)" if not submission.get_testing() and CAPPER_CHANNEL_ID == FREE_PLAYS_CHANNEL_ID
-                  else "Units (max 3)",
+            label=f"Units (max {MAX_FREE_PLAY_UNITS})" if submission.free_play_form(review_message) else "Units (max 3)",
             default=str(parsed.get("units") or ""), required=True, max_length=20,
         )
         self.team = discord.ui.TextInput(
@@ -479,7 +545,7 @@ class EditImageBetModal(discord.ui.Modal, title="Edit Detected Bet"):
                 raise ValueError("Units must be greater than zero.")
             units_error = (
                 PlayService.validate_free_play_units(units)
-                if not self.submission.get_testing() and interaction.channel_id == FREE_PLAYS_CHANNEL_ID
+                if not self.submission.get_testing() and is_free_play(interaction)
                 else PlayService.validate_capper_units(units)
             )
             if units_error:
@@ -510,9 +576,8 @@ class EditImageBetModal(discord.ui.Modal, title="Edit Detected Bet"):
         self.parsed.update(
             units=units, team_name=self.team.value.strip(), legs=edited_legs,
         )
-        await interaction.response.defer()
-        await interaction.followup.edit_message(
-            self.review_message.id, content="User Reviewing Bet", embed=build_image_review_embed(self.parsed),
+        await interaction.response.edit_message(
+            content="User Reviewing Bet", embed=build_image_review_embed(self.parsed),
             view=ConfirmImageView(
                 self.submission, self.owner_id, self.parsed, self.source_message_id,
             ),
@@ -528,9 +593,9 @@ class AutoUnitsModal(discord.ui.Modal, title="Enter Units"):
     ):
         super().__init__()
         self.submission, self.owner_id, self.parsed = submission, owner_id, parsed
-        self.source_message_id, self.review_message = source_message_id, review_message
-        if not submission.get_testing() and CAPPER_CHANNEL_ID == FREE_PLAYS_CHANNEL_ID:
-            self.units.label = "Units risked (max 1)"
+        self.source_message_id = source_message_id
+        if submission.free_play_form(review_message):
+            self.units.label = f"Units risked (max {MAX_FREE_PLAY_UNITS})"
             self.units.placeholder = "Example: 1"
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
@@ -546,16 +611,15 @@ class AutoUnitsModal(discord.ui.Modal, title="Enter Units"):
             return
         units_error = (
             PlayService.validate_free_play_units(units)
-            if not self.submission.get_testing() and interaction.channel_id == FREE_PLAYS_CHANNEL_ID
+            if not self.submission.get_testing() and is_free_play(interaction)
             else PlayService.validate_capper_units(units)
         )
         if units_error:
             await interaction.response.send_message(units_error, ephemeral=True)
             return
         self.parsed["units"] = units
-        await interaction.response.defer()
-        await interaction.followup.edit_message(
-            self.review_message.id, content="User Reviewing Bet", embed=build_image_review_embed(self.parsed),
+        await interaction.response.edit_message(
+            content="User Reviewing Bet", embed=build_image_review_embed(self.parsed),
             view=ConfirmImageView(self.submission, self.owner_id, self.parsed, self.source_message_id),
         )
 

@@ -136,6 +136,7 @@ class OfficialPlayService:
         team_approval: dict | None = None,
         entry_payout: dict | None = None,
         free_play_policy_version: str | None = None,
+        free_play_thread_id: str | None = None,
     ) -> dict:
         if tracking_scope not in {"official", "capper", "test"}:
             raise ValueError("Unsupported play tracking scope.")
@@ -145,7 +146,7 @@ class OfficialPlayService:
             capper_units_error = self.play_service.validate_capper_units(units)
             if capper_units_error:
                 return {"error": capper_units_error}
-            if ballot_message_id:
+            if ballot_message_id or free_play_thread_id:
                 free_play_units_error = self.play_service.validate_free_play_units(units)
                 if free_play_units_error:
                     return {"error": free_play_units_error}
@@ -263,6 +264,8 @@ class OfficialPlayService:
             "entry_payout": entry_payout,
             "capper_frame_path": capper_frame_path,
         }
+        if free_play_thread_id:
+            payload["free_play_thread_id"] = free_play_thread_id
 
         existing = (
             supabase_service.select("plays", "*", {"ballot_message_id": ballot_message_id}).data
@@ -332,7 +335,7 @@ class OfficialPlayService:
             raise ValueError("Ballot-assigned units cannot be edited. Reconcile the ballot instead.")
         if (
             play.get("tracking_scope") == "capper"
-            and (play.get("ballot_message_id") or CAPPER_CHANNEL_ID == FREE_PLAYS_CHANNEL_ID)
+            and (play.get("ballot_message_id") or play.get("free_play_thread_id") or CAPPER_CHANNEL_ID == FREE_PLAYS_CHANNEL_ID)
             and float(units) != float(play["units"])
         ):
             if error := self.play_service.validate_free_play_units(units):

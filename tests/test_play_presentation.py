@@ -221,6 +221,33 @@ def test_publishing_unqualified_ballot_uses_regular_capper_card(monkeypatch, moc
     assert mock_play_cards.call_args.kwargs["slip"] == slip
 
 
+@pytest.mark.parametrize("direct", [True, False])
+def test_free_forum_cards_keep_capper_and_tail_in_the_right_post(monkeypatch, direct):
+    monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 303)
+    presentation = cog()
+    guild = SimpleNamespace(id=123)
+    author = SimpleNamespace(display_name="Ace", display_avatar=SimpleNamespace(url="https://example.com/avatar.png"))
+    forum = Mock(spec=discord.ForumChannel, id=303, guild=guild)
+    forum.flags.require_tag = False
+    thread = Mock(spec=discord.Thread, id=500, guild=guild, parent_id=303)
+    data = {**payload(), "tracking_scope": "capper"}
+    if direct:
+        presentation.resolve_channel.return_value = thread
+        request = SimpleNamespace(guild=guild, user=author)
+        card = asyncio.run(presentation.publish_play_message(request, data, ("FREE_PLAYS_CHANNEL_ID", 500)))
+        assert card is thread.send.return_value
+        sent = thread.send.call_args.kwargs
+    else:
+        presentation.resolve_channel.return_value = forum
+        card = asyncio.run(presentation.publish_capper_free_play(guild, author, data, slip=b"slip"))
+        assert card is forum.create_thread.return_value.message
+        sent = forum.create_thread.call_args.kwargs
+    assert sent["embed"].author.name == "Ace"
+    assert sent["view"].children[0].custom_id == "pm:tail:7"
+    assert sent["allowed_mentions"].to_dict()["roles"] == [module.ROOKIE_ROLE_ID, module.FREE_PLAY_ROLE_ID]
+    presentation.capper_webhook.assert_not_awaited()
+
+
 @pytest.mark.parametrize("scope", ["capper", "official"])
 def test_publishing_forwards_team_details_to_card_artwork(scope, mock_play_cards):
     presentation = cog()
@@ -442,6 +469,26 @@ def test_fetch_message_skips_missing_and_forbidden_channels():
     ])
     assert asyncio.run(presentation.fetch_guild_message(guild, 500)) is found
     assert asyncio.run(presentation.fetch_guild_message(None, 500)) is None
+
+
+def test_free_play_refresh_uses_saved_thread_and_distinct_card_id():
+    presentation = cog()
+    forum = Mock(spec=discord.ForumChannel, id=module.FREE_PLAYS_CHANNEL_ID)
+    thread = Mock(spec=discord.Thread, id=forum.id + 1, parent_id=forum.id, archived=False)
+    guild = SimpleNamespace(get_channel=Mock(return_value=forum), get_thread=Mock(return_value=thread))
+    forum.guild = guild
+    card = SimpleNamespace(id=thread.id + 1, guild=guild, channel=thread, embeds=[], author=presentation.bot.user,
+                           attachments=[], edit=AsyncMock())
+    thread.fetch_message.return_value = card
+    presentation.official._fetch_play.return_value = {
+        **payload(), "id": 7, "tracking_scope": "capper", "status": "open",
+        "message_id": str(card.id), "free_play_thread_id": str(thread.id),
+    }
+    asyncio.run(presentation.refresh_play_card(guild, 7))
+    guild.get_thread.assert_called_once_with(thread.id)
+    thread.fetch_message.assert_awaited_once_with(card.id)
+    card.edit.assert_awaited_once()
+    presentation.staff_alert.assert_not_awaited()
 
 
 def test_archived_official_post_is_found_by_starter_id_and_reopened_for_edit():

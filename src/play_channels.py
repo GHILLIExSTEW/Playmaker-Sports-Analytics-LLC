@@ -4,6 +4,8 @@ from collections.abc import Iterable
 
 import discord
 
+from src.config import FREE_PLAYS_CHANNEL_ID
+
 
 async def play_thread(forum: discord.ForumChannel, message_id: int) -> discord.Thread | None:
     # Forum starters share their thread ID. Archived threads may not be cached.
@@ -18,18 +20,27 @@ async def play_thread(forum: discord.ForumChannel, message_id: int) -> discord.T
     return None
 
 
+async def find_free_play_reply(guild: discord.Guild | None, play: dict) -> discord.Message | None:
+    forum = guild.get_channel(FREE_PLAYS_CHANNEL_ID) if guild is not None else None
+    if not isinstance(forum, discord.ForumChannel):
+        return None
+    return await find_play_message([forum], int(play["message_id"]), free_play_thread_id=play["free_play_thread_id"])
+
+
 async def find_play_message(
     channels: Iterable[discord.TextChannel | discord.ForumChannel], message_id: int,
-    *, viewer: discord.Member | None = None,
+    *, viewer: discord.Member | None = None, free_play_thread_id: str | None = None,
 ) -> discord.Message | None:
     for channel in channels:
+        if free_play_thread_id and (not isinstance(channel, discord.ForumChannel) or channel.id != FREE_PLAYS_CHANNEL_ID):
+            continue
         if viewer is not None:
             permissions = channel.permissions_for(viewer)
             if not permissions.view_channel or not permissions.read_message_history:
                 continue
         try:
             if isinstance(channel, discord.ForumChannel):
-                thread = await play_thread(channel, message_id)
+                thread = await play_thread(channel, int(free_play_thread_id or message_id))
                 if thread is None:
                     continue
                 return await thread.fetch_message(message_id)
