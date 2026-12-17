@@ -16,6 +16,7 @@ import requests
 
 from src.config import SUPABASE_URL
 from src.services.play_features_service import GRADABLE_SPORTS, PlayFeaturesService, clean_leg_details
+from src.services.research_card_image_service import _logo
 from src.services.play_service import PlayService
 from src.services.settlement_service import SettlementService
 from src.services.supabase_service import supabase_service
@@ -113,13 +114,23 @@ def player_artwork(payload, selection: str) -> dict[str, str]:
     return candidates
 
 
-def render_matchup_badge(away: bytes, home: bytes, size: int = 480) -> bytes:
-    """Away logo top-left, home logo bottom-right, split by a slash they fade into."""
+def initials_logo(name: str) -> bytes:
+    canvas = Image.new("RGBA", (200, 200))
+    _logo(canvas, None, name, (100, 100))
+    output = BytesIO()
+    canvas.save(output, format="PNG")
+    return output.getvalue()
+
+
+def render_matchup_badge(away: bytes, home: bytes, size: int = 480, *, backslash: bool = False) -> bytes:
+    """Fade the two logos toward a diagonal without mirroring either logo."""
     scale = 2
     side = size * scale
     gradient = Image.linear_gradient("L").resize((side, side), Image.Resampling.BILINEAR)
     # 0 at the top-left corner, ~128 on the slash, 255 at the bottom-right corner.
     diagonal = ImageChops.add(gradient, gradient.transpose(Image.Transpose.TRANSPOSE), scale=2)
+    if backslash:
+        diagonal = ImageOps.flip(diagonal)
     gap, fade = 4, 48
 
     def mask(distance):
@@ -135,10 +146,12 @@ def render_matchup_badge(away: bytes, home: bytes, size: int = 480) -> bytes:
         with Image.open(BytesIO(data)) as image:
             logo = ImageOps.contain(ImageOps.exif_transpose(image).convert("RGBA"), (box, box), Image.Resampling.LANCZOS)
         layer = Image.new("RGBA", (side, side), (0, 0, 0, 0))
-        layer.paste(logo, (round(side * center - logo.width / 2), round(side * center - logo.height / 2)))
+        y = 1 - center if backslash else center
+        layer.paste(logo, (round(side * center - logo.width / 2), round(side * y - logo.height / 2)))
         layer.putalpha(ImageChops.multiply(layer.getchannel("A"), fade_mask))
         canvas.alpha_composite(layer)
-    start, end = (round(side * 0.1), round(side * 0.9)), (round(side * 0.9), round(side * 0.1))
+    low, high = round(side * 0.1), round(side * 0.9)
+    start, end = ((low, low), (high, high)) if backslash else ((low, high), (high, low))
     glow = Image.new("RGBA", (side, side), (0, 0, 0, 0))
     ImageDraw.Draw(glow).line((start, end), fill=(85, 184, 237, 200), width=round(side * 0.06))
     canvas.alpha_composite(glow.filter(ImageFilter.GaussianBlur(side * 0.02)))
@@ -155,9 +168,9 @@ def render_matchup_badge(away: bytes, home: bytes, size: int = 480) -> bytes:
 def render_play_card(
     play: dict, slip: bytes | None, badge: bytes | None, badge_label: str, frame: bytes | None = None,
 ) -> BytesIO:
-    # A direct Free Play already shows the slip in the capper's opening message.
+    # Only legacy replies still have a separate slip above them.
     thread_id = play.get("free_play_thread_id")
-    is_reply = thread_id is not None and str(thread_id) != str(play.get("message_id"))
+    is_reply = bool(thread_id and play.get("message_id") and str(thread_id) != str(play["message_id"]))
     if is_reply:
         slip = None
     width, padding, text_width = 1200, 40, 790
@@ -251,7 +264,7 @@ class PlayCardService:
         rows = self.db.select("play_card_assets", "*", {"play_id": play_id}).data or []
         return rows[0] if rows else None
 
-    def artwork(self, play: dict, legs: list[dict]) -> tuple[str | None, str]:
+    def artwork(self, play: dict, legs: list[dict]) -> tuple[str | tuple[str, str] | None, str]:
         if len(legs) != 1:
             return None, "Playmaker Picks"
         leg = legs[0]
@@ -270,6 +283,8 @@ class PlayCardService:
                     matches.append((candidate, match))
             if len(matches) == 1:
                 details, found = matches[0]
+        if play.get("free_play_thread_id") and details.get("away_name") and details.get("home_name"):
+            return self.matchup_artwork(details, found[0] if found else None)
         if found is None:
             # Artwork may use a unique cached team logo without a matching game;
             # settlement must still require its stricter event/date match.
@@ -303,7 +318,7 @@ class PlayCardService:
         return url, event[f"{side}_name"] if url else "Server icon"
 
     def matchup_artwork(self, details: dict, event: dict | None = None) -> tuple[tuple[str, str] | None, str]:
-        """Both team logos for bets that are not about one side (totals, props)."""
+        """Resolve both sides of a matchup for Free Plays, totals and props."""
         sport = details["sport"]
         away_name = (event or {}).get("away_name") or details.get("away_name")
         home_name = (event or {}).get("home_name") or details.get("home_name")
@@ -343,18 +358,33 @@ class PlayCardService:
         seen = set()
         for leg in legs[:10]:
             url, label = await asyncio.to_thread(self.artwork, play, [leg])
-            if not url or url in seen:
+            if url in seen:
                 continue
-            seen.add(url)
-            try:
-                if isinstance(url, tuple):
-                    away, home = [await asyncio.to_thread(download_artwork, item) for item in url]
-                    data = await asyncio.to_thread(render_matchup_badge, away, home)
-                else:
-                    data = await asyncio.to_thread(download_artwork, url)
+            if url:
+                seen.add(url)
+                try:
+                    if isinstance(url, tuple):
+                        away, home = [await asyncio.to_thread(download_artwork, item) for item in url]
+                        data = await asyncio.to_thread(
+                            render_matchup_badge, away, home, backslash=bool(play.get("free_play_thread_id")),
+                        )
+                    else:
+                        data = await asyncio.to_thread(download_artwork, url)
+                    images.append((data, label))
+                    continue
+                except (requests.RequestException, ValueError, UnidentifiedImageError, OSError):
+                    logger.warning("play_card_api_artwork_unavailable play=%s label=%s", play["id"], label, exc_info=True)
+            details = leg.get("details") or {}
+            away_name, home_name = details.get("away_name"), details.get("home_name")
+            if play.get("free_play_thread_id") and away_name and home_name:
+                label = f"{away_name} @ {home_name}"
+                if label in seen:
+                    continue
+                seen.add(label)
+                away = await asyncio.to_thread(initials_logo, away_name)
+                home = await asyncio.to_thread(initials_logo, home_name)
+                data = await asyncio.to_thread(render_matchup_badge, away, home, backslash=True)
                 images.append((data, label))
-            except (requests.RequestException, ValueError, UnidentifiedImageError, OSError):
-                logger.warning("play_card_api_artwork_unavailable play=%s label=%s", play["id"], label, exc_info=True)
         if not images:
             return None, "Server icon"
         if len(images) == 1:
@@ -372,10 +402,10 @@ class PlayCardService:
         canvas.save(output, format="PNG")
         return output.getvalue(), " / ".join(label for _, label in images)
 
-    async def file(
+    async def _assets(
         self, play: dict, guild: discord.Guild, *, slip: bytes | None = None,
         legs: list[dict] | None = None, source: discord.Message | None = None,
-    ) -> discord.File:
+    ) -> dict:
         assets = await asyncio.to_thread(self.load, int(play["id"]))
         if assets is not None and legs:
             badge, label = await self.badge(play, legs)
@@ -389,7 +419,7 @@ class PlayCardService:
             if slip is None and source is not None:
                 attachment = next((item for item in source.attachments if (item.content_type or "").startswith("image/")), None)
                 if attachment is not None:
-                    if attachment.filename.startswith(CARD_PREFIX):
+                    if attachment.filename.startswith((CARD_PREFIX, "playmaker-matchup-")):
                         raise ValueError("Original slip artwork is missing from storage; cannot regenerate from a previously generated card.")
                     slip = await attachment.read()
                 else:
@@ -406,7 +436,7 @@ class PlayCardService:
                     badge, label = await self.badge(play, legs)
                 else:
                     url, label = await asyncio.to_thread(self.artwork, play, [])
-                    if url:
+                    if isinstance(url, str):
                         badge = await asyncio.to_thread(download_artwork, url)
             except (requests.RequestException, ValueError, UnidentifiedImageError, OSError):
                 logger.warning("play_card_api_artwork_unavailable play=%s; using server icon", play["id"], exc_info=True)
@@ -425,6 +455,39 @@ class PlayCardService:
             assets = await asyncio.to_thread(self.load, int(play["id"]))
             if assets is None:
                 raise RuntimeError("Saved play-card artwork could not be read back.")
+        return assets
+
+    async def file(
+        self, play: dict, guild: discord.Guild, *, slip: bytes | None = None,
+        legs: list[dict] | None = None, source: discord.Message | None = None,
+    ) -> discord.File:
+        assets = await self._assets(play, guild, slip=slip, legs=legs, source=source)
+        return await self._card_file(play, guild, assets)
+
+    async def free_play_files(
+        self, play: dict, guild: discord.Guild, *, legs: list[dict],
+        slip: bytes | None = None, source: discord.Message | None = None,
+    ) -> list[discord.File]:
+        assets = await self._assets(play, guild, slip=slip, legs=legs, source=source)
+        if not assets["slip_base64"]:
+            raise ValueError("Cannot replace a Free Play without a saved slip.")
+        thumbnail = await asyncio.to_thread(self._thumbnail, assets["badge_base64"])
+        card = await self._card_file({**play, "message_id": None}, guild, assets)
+        return [
+            discord.File(thumbnail, filename=f"playmaker-matchup-{play['id']}.png", description=assets["badge_label"][:1024]),
+            card,
+        ]
+
+    @staticmethod
+    def _thumbnail(encoded: str) -> BytesIO:
+        output = BytesIO()
+        with Image.open(BytesIO(base64.b64decode(encoded, validate=True))) as image:
+            square = ImageOps.pad(image.convert("RGBA"), (480, 480), Image.Resampling.LANCZOS, color="#101925")
+            square.save(output, format="PNG")
+        output.seek(0)
+        return output
+
+    async def _card_file(self, play: dict, guild: discord.Guild, assets: dict) -> discord.File:
         frame = (
             await asyncio.to_thread(download_capper_frame, play["capper_frame_path"])
             if play.get("tracking_scope") == "capper" and play.get("capper_frame_path")

@@ -181,7 +181,8 @@ class PlaySubmission(commands.Cog):
             return False
         try:
             await message.channel.send(
-                f"{message.author.mention}, review your Free Play before recording it." if free_post else "User Reviewing Bet",
+                (f"{message.author.mention}, review your Free Play. Confirming deletes this post and all replies, "
+                 "then opens a new post with the generated card.") if free_post else "User Reviewing Bet",
                 view=AutoImageView(self, message.author.id, parsed, message.id),
             )
         except discord.HTTPException as exc:
@@ -448,12 +449,18 @@ class ConfirmImageView(discord.ui.View):
             if free_post:
                 # Once saved, a failed send needs reconciliation, not another confirmation.
                 self.stop()
+                payload["free_play_thread_id"] = str(interaction.channel_id)
             payload["image_url"] = self.parsed.get("image_url")
             repost = None
             if not free_post and self.source_message_id and interaction.channel is not None:
                 repost = await self.submission.repost_play(interaction.channel, self.source_message_id, payload, interaction.user)
             message = repost or await self.submission.publish_play(interaction, payload, self.submission.submission_target(interaction))
-            if not free_post and repost is None and self.source_message_id and interaction.channel is not None:
+            if free_post:
+                payload["free_play_thread_id"] = str(message.channel.id)
+                payload["free_play_url"] = f"https://discord.com/channels/{interaction.guild_id}/{message.channel.id}/{message.id}"
+                await self.submission.confirm_recorded(interaction, payload)
+                return
+            if repost is None and self.source_message_id and interaction.channel is not None:
                 try:
                     source = await interaction.channel.fetch_message(int(self.source_message_id))
                     await source.delete()
@@ -474,7 +481,7 @@ class ConfirmImageView(discord.ui.View):
             if interaction.message is not None:
                 await interaction.message.delete()
             self.stop()
-            if repost is None and not free_post:
+            if repost is None:
                 tracked = message
                 await self.submission.announce_play(payload, interaction.user.display_name, message, tracked)
         except Exception as exc:
@@ -484,10 +491,14 @@ class ConfirmImageView(discord.ui.View):
                     f"free_play_confirm:{interaction.channel_id}",
                     f"Check the saved play and card for Free Plays thread {interaction.channel_id}: {str(exc)[:1000]}",
                 )
-                await interaction.followup.send(
-                    "Free Play confirmation could not finish. Staff have been notified. Please don't repost.",
-                    ephemeral=True,
-                )
+                notice = "Free Play confirmation could not finish. Staff have been notified. Please don't repost."
+                try:
+                    await interaction.followup.send(notice, ephemeral=True)
+                except discord.NotFound:
+                    try:
+                        await interaction.user.send(notice)
+                    except discord.HTTPException:
+                        logger.warning("free_play_failure_dm_failed user=%s", interaction.user.id, exc_info=True)
                 return
             await interaction.followup.send(f"Could not record the play: {exc}", ephemeral=True)
         finally:

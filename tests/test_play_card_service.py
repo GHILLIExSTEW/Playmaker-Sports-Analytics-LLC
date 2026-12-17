@@ -54,7 +54,7 @@ def test_generated_card_preserves_whole_slip_above_details_and_badge(size):
         assert card.crop((30, slip_height + 25, 850, card.height - 64)).getextrema()[0][0] < 30
 
 
-@pytest.mark.parametrize("status,message_id", [("open", None), ("regraded", "501"), ("win", "501")])
+@pytest.mark.parametrize("status,message_id", [("open", "501"), ("regraded", "501"), ("win", "501")])
 def test_direct_free_play_reply_omits_repeated_slip_but_keeps_details(status, message_id):
     data = play(tracking_scope="capper", free_play_thread_id="500", status=status, message_id=message_id)
     slip = png((600, 250))
@@ -389,6 +389,55 @@ def test_matchup_artwork_is_composited_into_one_badge(cards, monkeypatch):
     assert label == "B @ A"
     assert download.call_count == 2
     assert Image.open(BytesIO(badge)).size == (480, 480)
+
+
+def test_free_play_starter_uses_matchup_thumbnail_and_full_saved_slip(cards, monkeypatch):
+    service = cards.service
+    del service.artwork
+    service.features.find_event = Mock(return_value=({"id": "15", "home_name": "Home", "away_name": "Away"}, False))
+    service.matchup_artwork = Mock(return_value=(("away-logo", "home-logo"), "Away @ Home"))
+    monkeypatch.setattr("src.services.play_card_service.download_artwork", lambda url: png(
+        (200, 200), "#ff0000" if url == "away-logo" else "#0000ff",
+    ))
+    leg = {"selection": "Home ML", "details": {
+        "sport": "basketball", "home_name": "Home", "away_name": "Away", "side": "home",
+        "market": "moneyline", "event_date": "2026-10-16",
+    }}
+    data = play(tracking_scope="capper", free_play_thread_id="500", message_id="501", stars=None)
+    original = png((600, 250), "#00ff00")
+    for status in ("open", "win"):
+        files = asyncio.run(service.free_play_files(
+            {**data, "status": status}, cards.guild, legs=[leg], slip=original if status == "open" else None,
+        ))
+        thumb, card = files
+        assert thumb.filename == "playmaker-matchup-232.png" and card.filename == "playmaker-card-232.png"
+        with Image.open(thumb.fp) as image:
+            assert image.size == (480, 480)
+            assert image.getpixel((110, 370))[:3] == (255, 0, 0)
+            assert image.getpixel((370, 110))[:3] == (0, 0, 255)
+            assert image.getpixel((110, 110))[3] == 255
+        with Image.open(card.fp) as image:
+            assert image.getpixel((600, 499)) == (0, 255, 0)
+            assert image.height > 860
+        thumb.close()
+        card.close()
+    assert base64.b64decode(cards.saved[232]["slip_base64"]) == original
+
+
+@pytest.mark.parametrize("download_fails", [False, True])
+def test_free_play_uses_matchup_initials_when_logos_are_unavailable(cards, monkeypatch, download_fails):
+    if download_fails:
+        cards.service.artwork.return_value = (("away", "home"), "Away Player @ Home Player")
+        monkeypatch.setattr("src.services.play_card_service.download_artwork", Mock(side_effect=requests.Timeout()))
+    leg = {"details": {"sport": "other", "away_name": "Away Player", "home_name": "Home Player"}}
+    data = play(tracking_scope="capper", free_play_thread_id="500", stars=None)
+    thumb, card = asyncio.run(cards.service.free_play_files(data, cards.guild, legs=[leg], slip=png()))
+    assert thumb.description == "Away Player @ Home Player"
+    with Image.open(thumb.fp) as image:
+        assert image.getpixel((110, 110))[3] == 255
+    cards.guild.icon.read.assert_not_awaited()
+    thumb.close()
+    card.close()
 
 
 def test_team_logo_can_resolve_without_a_current_matching_game():

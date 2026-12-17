@@ -551,7 +551,10 @@ class EditBetModal(discord.ui.Modal, title="Edit Recorded Bet"):
             return
         await interaction.response.edit_message(content=f"Bet {self.play_id} updated.", embed=None, view=None)
         self.stop()
-        await self.settlement.refresh_card(interaction.guild, self.play_id)
+        guild = interaction.guild
+        if guild is None and self.payload.get("free_play_guild_id"):
+            guild = self.settlement.bot.get_guild(self.payload["free_play_guild_id"])
+        await self.settlement.refresh_card(guild, self.play_id)
 
 
 class EditBetView(discord.ui.View):

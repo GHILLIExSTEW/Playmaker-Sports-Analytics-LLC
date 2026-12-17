@@ -8,8 +8,8 @@ from src.services.official_play_service import OfficialPlayService
 import src.services.official_play_service as official_play_module
 
 
-@pytest.mark.parametrize("current_id,success", [("502", True), ("503", False)])
-def test_free_play_card_switch_guards_old_reply_and_recognizes_committed_retry(monkeypatch, current_id, success):
+@pytest.mark.parametrize("current_id", ["502", "503"])
+def test_free_play_move_guards_old_reply_and_recognizes_committed_retry(monkeypatch, current_id):
     service = OfficialPlayService()
     play = {
         "id": 7, "user_id": 42, "tracking_scope": "capper", "status": "open",
@@ -17,9 +17,16 @@ def test_free_play_card_switch_guards_old_reply_and_recognizes_committed_retry(m
     }
     update = Mock(return_value=SimpleNamespace(data=[]))
     monkeypatch.setattr(official_play_module.supabase_service, "update", update)
-    monkeypatch.setattr(service, "_fetch_play", lambda _: {**play, "message_id": current_id})
-    assert service.replace_free_play_card_id(play, 502) is success
-    update.assert_called_once_with("plays", {"message_id": "502"}, play)
+    monkeypatch.setattr(service, "_fetch_play", lambda _: {**play, "free_play_thread_id": current_id, "message_id": "502"})
+    if current_id == "502":
+        service.move_free_play_card(play, 502, 502)
+    else:
+        with pytest.raises(RuntimeError, match="linked"):
+            service.move_free_play_card(play, 502, 502)
+    update.assert_called_once_with(
+        "plays", {"free_play_thread_id": "502", "message_id": "502"},
+        {"id": 7, "user_id": 42, "tracking_scope": "capper", "free_play_thread_id": "500", "message_id": "501"},
+    )
 
 
 def test_settle_play_updates_valid_play_columns(monkeypatch):

@@ -50,6 +50,19 @@ def test_confirmation_uses_dedicated_channel(monkeypatch, load_settlement):
     assert followup.sent[0]["view"].owner_id == interaction.user.id
 
 
+def test_replaced_free_play_sends_edit_controls_privately_with_new_post_link(monkeypatch, load_settlement):
+    load_settlement()
+    monkeypatch.setattr(bot_module.official_play_service, "get_play_legs", lambda play_id: [])
+    monkeypatch.setattr(bot_module, "send_insight_request", AsyncMock(return_value=False))
+    interaction = SimpleNamespace(guild_id=123, user=SimpleNamespace(id=42, send=AsyncMock()))
+    payload = {"play_id": 7, "free_play_url": "https://discord.com/channels/123/502/502"}
+    asyncio.run(bot_module.send_confirmation_message(interaction, payload))
+    sent = interaction.user.send.await_args
+    assert payload["free_play_url"] in sent.args[0]
+    assert sent.kwargs["view"].owner_id == 42 and sent.kwargs["view"].payload["free_play_guild_id"] == 123
+    bot_module.send_insight_request.assert_awaited_once_with(7)
+
+
 def test_confirming_recorded_image_does_not_create_another_play(monkeypatch):
     submission = PlaySubmission(
         official=bot_module.official_play_service, get_testing=Mock(),

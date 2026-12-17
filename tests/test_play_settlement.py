@@ -218,6 +218,21 @@ def test_record_edit_preserves_uploader_access_and_normalizes_odds(load_settleme
     assert click.response.edit_message.call_args.kwargs["view"] is None
 
 
+def test_private_free_play_edit_refreshes_the_card_in_the_original_guild(load_settlement, monkeypatch):
+    cog = make_cog(load_settlement)
+    guild = SimpleNamespace(id=123)
+    monkeypatch.setattr(cog.bot, "get_guild", Mock(return_value=guild))
+
+    async def submit():
+        modal = EditBetModal(cog, 7, 42, {"free_play_guild_id": guild.id})
+        modal.units._value, modal.selections._value, modal.odds._value = "1", "A", "-110"
+        await modal.on_submit(request())
+
+    asyncio.run(submit())
+    cog.bot.get_guild.assert_called_once_with(guild.id)
+    cog.refresh_card.assert_awaited_once_with(guild, 7)
+
+
 def test_command_edit_rechecks_official_role_before_saving(load_settlement):
     cog = make_cog(load_settlement, is_official=Mock(return_value=False))
 

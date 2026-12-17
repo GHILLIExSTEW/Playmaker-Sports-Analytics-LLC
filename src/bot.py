@@ -433,7 +433,19 @@ async def send_confirmation_message(interaction: discord.Interaction, payload: d
     payload["leg_records"] = await asyncio.to_thread(official_play_service.get_play_legs, payload["play_id"])
     confirmation = f"Bet recorded: Play #{payload['play_id']}"
     view = get_play_settlement().edit_view(payload["play_id"], interaction.user.id, payload)
-    await interaction.followup.send(confirmation, ephemeral=True, view=view)
+    if post_url := payload.get("free_play_url"):
+        # The original forum channel no longer exists, so its interaction cannot host the edit controls.
+        payload["free_play_guild_id"] = interaction.guild_id
+        try:
+            await interaction.user.send(f"{confirmation}\n<{post_url}>", view=view)
+        except discord.HTTPException:
+            logger.warning("free_play_confirmation_dm_failed play=%s", payload["play_id"], exc_info=True)
+            await send_staff_alert(
+                f"free_play_confirmation:{payload['play_id']}",
+                f"Play #{payload['play_id']} is posted at {post_url}, but its private edit controls could not be delivered.",
+            )
+    else:
+        await interaction.followup.send(confirmation, ephemeral=True, view=view)
     try:
         await send_insight_request(int(payload["play_id"]))
     except Exception:

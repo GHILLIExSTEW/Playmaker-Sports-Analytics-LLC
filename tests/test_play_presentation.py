@@ -1,4 +1,5 @@
 import asyncio
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 
@@ -221,91 +222,54 @@ def test_publishing_unqualified_ballot_uses_regular_capper_card(monkeypatch, moc
     assert mock_play_cards.call_args.kwargs["slip"] == slip
 
 
-@pytest.mark.parametrize("direct", [True, False])
-def test_free_forum_cards_post_under_capper_with_tail(monkeypatch, direct, mock_play_cards):
+def test_free_forum_ballot_creates_card_without_deleting_any_post(monkeypatch, mock_play_cards):
     monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 303)
     presentation = cog()
-    hook = presentation.capper_webhook.return_value
     guild = SimpleNamespace(id=123)
     author = SimpleNamespace(display_name="Ace", display_avatar=SimpleNamespace(url="https://example.com/avatar.png"))
     forum = Mock(spec=discord.ForumChannel, id=303, guild=guild)
     forum.flags.require_tag = False
-    thread = Mock(spec=discord.Thread, id=500, guild=guild, parent_id=303)
     data = {**payload(), "tracking_scope": "capper"}
-    if direct:
-        presentation.resolve_channel.return_value = thread
-        request = SimpleNamespace(guild=guild, user=author)
-        card = asyncio.run(presentation.publish_play_message(request, data, ("FREE_PLAYS_CHANNEL_ID", 500)))
-        assert card is hook.send.return_value
-        sent = hook.send.call_args.kwargs
-        assert sent["username"] == "Ace" and sent["avatar_url"] == "https://example.com/avatar.png"
-        assert sent["thread"] is thread and sent["wait"]
-        assert "thread_name" not in sent and "applied_tags" not in sent
-        assert sent["embed"].author.name is None
-        assert mock_play_cards.call_args.args[0]["free_play_thread_id"] == str(thread.id)
-        presentation.capper_webhook.assert_awaited_once_with(thread)
-        thread.send.assert_not_awaited()
-        thread.delete.assert_not_awaited()
-    else:
-        presentation.resolve_channel.return_value = forum
-        card = asyncio.run(presentation.publish_capper_free_play(guild, author, data, slip=b"slip"))
-        assert card is forum.create_thread.return_value.message
-        sent = forum.create_thread.call_args.kwargs
-        assert sent["embed"].author.name == "Ace"
-        assert "free_play_thread_id" not in mock_play_cards.call_args.args[0]
-        presentation.capper_webhook.assert_not_awaited()
+    presentation.resolve_channel.return_value = forum
+    card = asyncio.run(presentation.publish_capper_free_play(guild, author, data, slip=b"slip"))
+    assert card is forum.create_thread.return_value.message
+    sent = forum.create_thread.call_args.kwargs
+    assert sent["embed"].author.name == "Ace"
+    assert "free_play_thread_id" not in mock_play_cards.call_args.args[0]
+    presentation.capper_webhook.assert_not_awaited()
     assert sent["view"].children[0].custom_id == "pm:tail:7"
     assert sent["allowed_mentions"].to_dict()["roles"] == [module.ROOKIE_ROLE_ID, module.FREE_PLAY_ROLE_ID]
     presentation.staff_alert.assert_not_awaited()
 
 
-def test_rejected_free_play_webhook_keeps_bot_card_in_capper_post(monkeypatch):
-    monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 303)
-    presentation = cog()
-
-    async def reject(**kwargs):
-        kwargs["file"].fp.read()
-        raise http_error()
-
-    presentation.capper_webhook.return_value.send.side_effect = reject
-    guild = SimpleNamespace(id=123)
-    author = SimpleNamespace(display_name="Ace", display_avatar=SimpleNamespace(url="https://example.com/avatar.png"))
-    thread = Mock(spec=discord.Thread, id=500, guild=guild, parent_id=303, applied_tags=[])
-    thread.name = "1u"
-    presentation.resolve_channel.return_value = thread
-    request = SimpleNamespace(guild=guild, user=author)
-    data = {**payload(), "tracking_scope": "capper"}
-    card = asyncio.run(presentation.publish_play_message(request, data, ("FREE_PLAYS_CHANNEL_ID", 500)))
-    assert card is thread.send.return_value
-    sent = thread.send.call_args.kwargs
-    assert sent["embed"].author.name == "Ace"
-    assert sent["file"].fp.read() == b"generated card"
-    assert sent["view"].children[0].custom_id == "pm:tail:7"
-    presentation.staff_alert.assert_awaited_once()
-    assert "Manage Webhooks" in presentation.staff_alert.call_args.args[1]
-
-
 @pytest.fixture
-def existing_free_play():
+def existing_free_play(monkeypatch):
     presentation = cog()
     forum = Mock(spec=discord.ForumChannel, id=module.FREE_PLAYS_CHANNEL_ID)
-    thread = MagicMock(spec=discord.Thread, id=500, parent_id=forum.id, owner_id=42, archived=False, locked=False)
+    forum.flags.require_tag = True
+    forum.permissions_for.return_value = discord.Permissions.all()
+    thread = MagicMock(spec=discord.Thread, id=500, parent_id=forum.id, guild=forum.guild,
+                       owner_id=42, archived=False, locked=False, applied_tags=[discord.Object(id=91)])
+    thread.parent = forum
+    thread.name = "0.5u"
     forum.threads = [thread]
     presentation.bot.get_channel.return_value = forum
     author = SimpleNamespace(id=42, bot=False, display_name="Ace", display_avatar=SimpleNamespace(url="https://example.com/ace.png"))
-    starter = SimpleNamespace(id=500, author=author, attachments=[SimpleNamespace(content_type="image/png")], delete=AsyncMock())
+    starter = SimpleNamespace(id=500, author=author, webhook_id=None, attachments=[SimpleNamespace(content_type="image/png")], delete=AsyncMock())
     old = SimpleNamespace(
         id=501, author=presentation.bot.user, channel=thread, webhook_id=None, pinned=False, reactions=[], edited_at=None,
         embeds=[discord.Embed(title="Play #7").set_image(url="https://cdn.example.com/playmaker-card-7.png?x=1")],
         attachments=[], delete=AsyncMock(), edit=AsyncMock(),
     )
     card = SimpleNamespace(
-        id=502, webhook_id=777, channel=thread, embeds=[], jump_url="https://discord.com/channels/123/500/502",
+        id=502, webhook_id=777, channel=SimpleNamespace(id=502), jump_url="https://discord.com/channels/@me/502/502",
+        embeds=[discord.Embed().set_thumbnail(url="https://example.com/playmaker-matchup-7.png")],
         attachments=[SimpleNamespace(filename="playmaker-card-7.png", content_type="image/png")],
         components=[SimpleNamespace(children=[SimpleNamespace(custom_id="pm:tail:7")])], delete=AsyncMock(),
     )
     thread.fetch_message.side_effect = {500: starter, 501: old, 502: card}.__getitem__
     thread.history.return_value.__aiter__.return_value = []
+    presentation.capper_webhook.return_value.channel_id = forum.id
     presentation.capper_webhook.return_value.send.return_value = card
     presentation.features.tail_count.return_value = 4
     presentation.official.free_play_card_ids.return_value = {500: 501}
@@ -313,47 +277,83 @@ def existing_free_play():
         **payload(), "id": 7, "user_id": 8, "discord_user_id": "42", "status": "open",
         "tracking_scope": "capper", "free_play_thread_id": "500", "message_id": "501",
     }
+    presentation.official._fetch_play.return_value = presentation.official.get_play_for_message.return_value
+    presentation.official.get_play_legs.return_value = [{"selection": "Home ML"}]
+    monkeypatch.setattr(module.play_card_service, "free_play_files", AsyncMock(return_value=[
+        discord.File(BytesIO(b"matchup"), filename="playmaker-matchup-7.png"),
+        discord.File(BytesIO(b"card"), filename="playmaker-card-7.png"),
+    ]))
     return presentation, thread, starter, old, card
 
 
-@pytest.mark.parametrize("settled", [False, True])
-def test_existing_free_play_switches_only_the_bot_reply_without_repinging(existing_free_play, settled):
+def test_direct_free_play_prepares_images_then_deletes_and_creates_new_webhook_thread(existing_free_play):
+    presentation, thread, starter, old, card = existing_free_play
+    data = presentation.official.get_play_for_message.return_value
+    data.update(message_id=None, leg_records=[{"selection": "Home ML"}])
+    presentation.resolve_channel.return_value = thread
+    hook = presentation.capper_webhook.return_value
+    events = []
+
+    async def remove(**kwargs):
+        module.play_card_service.free_play_files.assert_awaited_once()
+        presentation.capper_webhook.assert_awaited_once_with(thread.parent)
+        events.append("delete")
+
+    async def send(**kwargs):
+        events.append("post")
+        return card
+
+    thread.delete.side_effect = remove
+    hook.send.side_effect = send
+    presentation.official.move_free_play_card.side_effect = lambda *args: events.append("track")
+    request = SimpleNamespace(guild=thread.guild, user=starter.author)
+    result = asyncio.run(presentation.publish_play_message(request, data, ("FREE_PLAYS_CHANNEL_ID", thread.id)))
+    assert result is card and events == ["delete", "post", "track"]
+    sent = hook.send.await_args.kwargs
+    assert sent["thread_name"] == thread.name and sent["applied_tags"] == thread.applied_tags
+    assert "thread" not in sent and sent["wait"]
+    assert sent["username"] == "Ace" and sent["avatar_url"] == starter.author.display_avatar.url
+    assert sent["allowed_mentions"].to_dict()["roles"] == [module.ROOKIE_ROLE_ID, module.FREE_PLAY_ROLE_ID]
+    assert sent["view"].children[0].custom_id == "pm:tail:7"
+    assert [f.filename for f in sent["files"]] == ["playmaker-matchup-7.png", "playmaker-card-7.png"]
+    assert sent["embed"].thumbnail.url == "attachment://playmaker-matchup-7.png"
+    assert sent["embed"].image.url == "attachment://playmaker-card-7.png"
+    thread.send.assert_not_awaited()
+    starter.delete.assert_not_awaited()
+    presentation.staff_alert.assert_not_awaited()
+
+
+@pytest.mark.parametrize("settled,webhook", [(False, False), (True, True)])
+def test_existing_free_play_replaces_entire_post_without_repinging(existing_free_play, settled, webhook):
     presentation, thread, starter, old, card = existing_free_play
     play = presentation.official.get_play_for_message.return_value
+    if webhook:
+        old.webhook_id = 777
+        old.author = SimpleNamespace(id=777)
     if settled:
         play["status"] = "win"
         old.reactions = [SimpleNamespace(emoji=module.WIN_REACTION)]
 
-    def switch(record, new_id):
-        assert record == play and new_id == card.id
-        old.delete.assert_not_awaited()
-        old.edit.assert_not_awaited()
-        return True
-
-    presentation.official.replace_free_play_card_id.side_effect = switch
     asyncio.run(presentation.on_ready())
     asyncio.run(presentation.on_ready())
     presentation.official.free_play_card_ids.assert_called_once_with([thread.id])
     presentation.official.get_play_for_message.assert_called_once_with(old.id)
-    presentation.official.replace_free_play_card_id.assert_called_once_with(play, card.id)
+    presentation.official.move_free_play_card.assert_called_once_with(play, card.channel.id, card.id)
     presentation.official.create_play_record.assert_not_called()
     sent = presentation.capper_webhook.return_value.send.await_args.kwargs
-    assert sent["thread"] is thread and sent["username"] == "Ace"
+    assert sent["thread_name"] == thread.name and sent["username"] == "Ace" and "thread" not in sent
     assert sent["avatar_url"] == starter.author.display_avatar.url
     assert sent["silent"] and "content" not in sent and sent["allowed_mentions"].to_dict()["parse"] == []
     assert sent["view"].children[0].label == "Tail (4)"
     assert sent["embed"].title.endswith("Win" if settled else "Open")
-    if settled:
-        assert card.jump_url in old.edit.await_args.kwargs["content"]
-        old.delete.assert_not_awaited()
-    else:
-        old.delete.assert_awaited_once()
+    old.delete.assert_not_awaited()
+    old.edit.assert_not_awaited()
     starter.delete.assert_not_awaited()
-    thread.delete.assert_not_awaited()
+    thread.delete.assert_awaited_once()
     presentation.staff_alert.assert_not_awaited()
 
 
-@pytest.mark.parametrize("case", ["testing", "locked", "archived", "starter", "webhook", "other_author", "grading", "interrupted"])
+@pytest.mark.parametrize("case", ["testing", "locked", "archived", "starter", "other_author", "grading", "interrupted"])
 def test_free_play_backfill_skips_ineligible_or_already_posted_cards(existing_free_play, case):
     presentation, thread, starter, old, card = existing_free_play
     if case == "testing":
@@ -362,8 +362,6 @@ def test_free_play_backfill_skips_ineligible_or_already_posted_cards(existing_fr
         setattr(thread, case, True)
     elif case == "starter":
         presentation.official.free_play_card_ids.return_value = {500: 500}
-    elif case == "webhook":
-        presentation.official.free_play_card_ids.return_value = {500: 502}
     elif case == "other_author":
         starter.author.id = 84
     elif case == "grading":
@@ -373,39 +371,98 @@ def test_free_play_backfill_skips_ineligible_or_already_posted_cards(existing_fr
         thread.history.return_value.__aiter__.return_value = [card]
     asyncio.run(presentation.on_ready())
     presentation.capper_webhook.assert_not_awaited()
-    presentation.official.replace_free_play_card_id.assert_not_called()
+    presentation.official.move_free_play_card.assert_not_called()
     thread.delete.assert_not_awaited()
     starter.delete.assert_not_awaited()
     old.delete.assert_not_awaited()
     old.edit.assert_not_awaited()
 
 
-@pytest.mark.parametrize("failure", ["webhook", "missing_tail", "new_reaction", "raced", "database"])
-def test_free_play_backfill_keeps_current_card_until_replacement_is_tracked(existing_free_play, failure):
+@pytest.mark.parametrize("failure", ["permissions", "other_hook", "wrong_forum", "artwork", "new_reaction", "raced", "database", "delete"])
+def test_free_play_preflight_failure_never_creates_a_duplicate_or_deletes_the_source(existing_free_play, failure):
     presentation, thread, starter, old, card = existing_free_play
-    if failure == "webhook":
-        presentation.capper_webhook.return_value.send.side_effect = http_error()
-    elif failure == "missing_tail":
-        card.components = []
+    if failure == "permissions":
+        thread.parent.permissions_for.return_value = discord.Permissions.none()
+    elif failure == "other_hook":
+        old.webhook_id = 888
+    elif failure == "wrong_forum":
+        presentation.capper_webhook.return_value.channel_id = 999
+    elif failure == "artwork":
+        module.play_card_service.free_play_files.side_effect = ValueError("missing slip")
     elif failure == "new_reaction":
         changed = SimpleNamespace(**{**vars(old), "reactions": [SimpleNamespace(emoji=module.WIN_REACTION)]})
         thread.fetch_message.side_effect = [old, starter, changed]
     elif failure == "raced":
-        presentation.official.replace_free_play_card_id.return_value = False
+        presentation.official._fetch_play.return_value = {**presentation.official._fetch_play.return_value, "status": "win"}
+    elif failure == "delete":
+        thread.delete.side_effect = http_error()
     else:
-        presentation.official.replace_free_play_card_id.side_effect = RuntimeError("database unavailable")
+        presentation.official._fetch_play.side_effect = RuntimeError("database unavailable")
     asyncio.run(presentation.on_ready())
-    if failure in {"raced", "missing_tail", "new_reaction"}:
-        card.delete.assert_awaited_once()
-    else:
-        card.delete.assert_not_awaited()
-    if failure in {"webhook", "missing_tail", "new_reaction"}:
-        presentation.official.replace_free_play_card_id.assert_not_called()
+    if failure != "delete":
+        thread.delete.assert_not_awaited()
+    presentation.capper_webhook.return_value.send.assert_not_awaited()
+    presentation.official.move_free_play_card.assert_not_called()
     old.delete.assert_not_awaited()
     old.edit.assert_not_awaited()
     thread.send.assert_not_awaited()
     starter.delete.assert_not_awaited()
     presentation.staff_alert.assert_awaited_once()
+
+
+def test_free_play_missing_thumbnail_alert_links_to_the_guild_even_if_not_cached(existing_free_play):
+    presentation, thread, starter, old, card = existing_free_play
+    thread.guild.id = 123
+    card.embeds = []
+    asyncio.run(presentation.on_ready())
+    presentation.official.move_free_play_card.assert_called_once()
+    alert = presentation.staff_alert.await_args.args[1]
+    assert "thumbnail" in alert and "https://discord.com/channels/123/502/502" in alert
+
+
+@pytest.mark.parametrize("failure", ["send", "link"])
+def test_free_play_failure_after_delete_alerts_without_replaying_or_removing_new_card(existing_free_play, failure):
+    presentation, thread, starter, old, card = existing_free_play
+    if failure == "send":
+        presentation.capper_webhook.return_value.send.side_effect = http_error()
+    else:
+        presentation.official.move_free_play_card.side_effect = RuntimeError("database offline")
+    asyncio.run(presentation.on_ready())
+    thread.delete.assert_awaited_once()
+    presentation.capper_webhook.return_value.send.assert_awaited_once()
+    thread.send.assert_not_awaited()
+    card.delete.assert_not_awaited()
+    presentation.staff_alert.assert_awaited_once()
+
+
+@pytest.mark.parametrize("operation", ["settle", "refresh", "backfill"])
+def test_replacement_starter_retains_both_images_on_edit(existing_free_play, monkeypatch, operation):
+    presentation, thread, starter, old, card = existing_free_play
+    play = presentation.official._fetch_play.return_value
+    play.update(free_play_thread_id="502", message_id="502", status="win")
+    card.channel = Mock(spec=discord.Thread, id=502, parent_id=thread.parent_id, archived=False, locked=False)
+    card.author = SimpleNamespace(id=777)
+    card.guild = thread.guild
+    monkeypatch.setattr(module, "find_free_play_reply", AsyncMock(return_value=card))
+    if operation == "settle":
+        asyncio.run(presentation.update_play_message(card, 7, "win"))
+    elif operation == "backfill":
+        card.embeds = []
+        card.channel.fetch_message.return_value = card
+        asyncio.run(presentation.backfill_free_play_post(card.channel, card.id))
+        card.embeds = [discord.Embed().set_thumbnail(url="https://example.com/playmaker-matchup-7.png")]
+        asyncio.run(presentation.backfill_free_play_post(card.channel, card.id))
+        presentation.capper_webhook.return_value.edit_message.assert_awaited_once()
+        presentation.capper_webhook.return_value.send.assert_not_awaited()
+        card.channel.delete.assert_not_awaited()
+    else:
+        asyncio.run(presentation.refresh_play_card(card.guild, 7))
+    edit = presentation.capper_webhook.return_value.edit_message.await_args
+    assert edit.args == (502,) and edit.kwargs["thread"] is card.channel
+    assert edit.kwargs["embed"].thumbnail.url == "attachment://playmaker-matchup-7.png"
+    assert edit.kwargs["embed"].image.url == "attachment://playmaker-card-7.png"
+    assert [f.filename for f in edit.kwargs["attachments"]] == ["playmaker-matchup-7.png", "playmaker-card-7.png"]
+    presentation.staff_alert.assert_not_awaited()
 
 
 @pytest.mark.parametrize("scope", ["capper", "official"])
