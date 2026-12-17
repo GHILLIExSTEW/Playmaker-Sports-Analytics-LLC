@@ -119,26 +119,9 @@ class PlaySubmission(commands.Cog):
         try:
             starter = await thread.fetch_message(thread.id)
         except discord.HTTPException as exc:
-            if thread.id in self._recent_free_posts:
-                return
             await self.staff_alert("free_play_intake", f"Could not read Free Plays starter {thread.id}: {exc}")
             return
         await self.handle_message(starter)
-
-    async def retire_free_play_post(self, thread: discord.Thread, play_id: int, card_thread_id: int, card_id: int) -> bool:
-        """Delete the capper's slip post once its play is tracked on a replacement post."""
-        try:
-            await thread.delete(reason=f"Free Play #{play_id} was reposted as a card")
-        except discord.HTTPException:
-            logger.warning("free_play_original_delete_failed play=%s thread=%s", play_id, thread.id, exc_info=True)
-            await self.staff_alert(
-                f"free_play_original:{play_id}",
-                f"Play #{play_id} is tracked on its new post https://discord.com/channels/{thread.guild.id}/{card_thread_id}/{card_id}, "
-                f"but the capper's original Free Plays post <#{thread.id}> could not be deleted. Delete it manually "
-                "and check the bot's Manage Threads permission in Free Plays.",
-            )
-            return False
-        return True
 
     async def handle_message(self, message: discord.Message) -> bool:
         """Return whether this message consumes routing; prefix commands stay in the bot."""
@@ -437,7 +420,6 @@ class ConfirmImageView(discord.ui.View):
             return
         self.recording = True
         free_post = is_free_play_thread(interaction.channel)
-        card_thread_id = None
         try:
             official = self.submission.official
             if free_post and (self.submission.get_testing() or self.source_message_id != interaction.channel_id):
@@ -471,11 +453,6 @@ class ConfirmImageView(discord.ui.View):
             if not free_post and self.source_message_id and interaction.channel is not None:
                 repost = await self.submission.repost_play(interaction.channel, self.source_message_id, payload, interaction.user)
             message = repost or await self.submission.publish_play(interaction, payload, self.submission.submission_target(interaction))
-            # Free Play cards normally open a replacement post so the capper's slip isn't shown twice.
-            card_thread_id = getattr(getattr(message, "channel", None), "id", None) if free_post else None
-            moved = card_thread_id is not None and card_thread_id != interaction.channel_id
-            if moved:
-                self.submission._recent_free_posts.append(card_thread_id)
             if not free_post and repost is None and self.source_message_id and interaction.channel is not None:
                 try:
                     source = await interaction.channel.fetch_message(int(self.source_message_id))
@@ -492,16 +469,9 @@ class ConfirmImageView(discord.ui.View):
                         f"Play #{payload['play_id']} was published with its image, but the original image post "
                         "could not be removed. Check the channel for a duplicate image.",
                     )
-            tracked_message_id = message.id
-            if moved:
-                await asyncio.to_thread(official.attach_free_play_card, payload["play_id"], card_thread_id, tracked_message_id)
-            else:
-                await asyncio.to_thread(official.attach_message_id, payload["play_id"], tracked_message_id)
+            await asyncio.to_thread(official.attach_message_id, payload["play_id"], message.id)
             await self.submission.confirm_recorded(interaction, payload)
-            retired = moved and await self.submission.retire_free_play_post(
-                interaction.channel, payload["play_id"], card_thread_id, tracked_message_id,
-            )
-            if not retired and interaction.message is not None:
+            if interaction.message is not None:
                 await interaction.message.delete()
             self.stop()
             if repost is None and not free_post:
@@ -510,13 +480,9 @@ class ConfirmImageView(discord.ui.View):
         except Exception as exc:
             logger.exception("image_play_confirm_failed interaction=%s", interaction.id)
             if free_post:
-                card_note = (
-                    f" Its card was already posted in <#{card_thread_id}>."
-                    if card_thread_id is not None and card_thread_id != interaction.channel_id else ""
-                )
                 await self.submission.staff_alert(
                     f"free_play_confirm:{interaction.channel_id}",
-                    f"Check the saved play and card for Free Plays thread {interaction.channel_id}.{card_note} {str(exc)[:1000]}",
+                    f"Check the saved play and card for Free Plays thread {interaction.channel_id}: {str(exc)[:1000]}",
                 )
                 await interaction.followup.send(
                     "Free Play confirmation could not finish. Staff have been notified. Please don't repost.",

@@ -254,8 +254,7 @@ def test_image_intake_opens_review_without_recording(monkeypatch):
     cog.images.extract_play.assert_called_once_with("https://cdn/slip", "2u")
 
 
-@pytest.mark.parametrize("outcome", ["moved", "kept", "delete_failed"])
-def test_free_forum_starter_review_and_confirmation_replace_original_post(monkeypatch, outcome):
+def test_free_forum_starter_review_and_confirmation_stay_in_original_thread(monkeypatch):
     monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 1582269786027597855)
     cog = submission()
     cog.images.extract_play.return_value = {**parsed(), "units": None}
@@ -264,11 +263,8 @@ def test_free_forum_starter_review_and_confirmation_replace_original_post(monkey
     source.content = ""
     thread = Mock(spec=discord.Thread, id=source.id, parent_id=module.FREE_PLAYS_CHANNEL_ID, guild=SimpleNamespace(id=123))
     thread.name = "Home ML"
-    card_thread_id = thread.id + 1
-    if outcome != "kept":
-        cog.publish_play.return_value = SimpleNamespace(id=101, channel=SimpleNamespace(id=card_thread_id))
-    if outcome == "delete_failed":
-        thread.delete.side_effect = discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "Missing permissions")
+    cog.publish_play.return_value = SimpleNamespace(id=101, channel=thread, webhook_id=777)
+    source.delete = AsyncMock()
     source.channel = thread
     interaction = request()
     interaction.channel, interaction.channel_id = thread, thread.id
@@ -293,28 +289,16 @@ def test_free_forum_starter_review_and_confirmation_replace_original_post(monkey
     cog.images.extract_play.assert_called_once_with("https://cdn/slip", "Home ML")
     record = cog.official.create_play_record.call_args.kwargs
     assert record["tracking_scope"] == "capper" and record["free_play_thread_id"] == str(thread.id)
+    assert record["discord_user_id"] == str(source.author.id)
     assert cog.publish_play.call_args.args[2] == ("FREE_PLAYS_CHANNEL_ID", thread.id)
-    cog.confirm_recorded.assert_awaited_once()
+    cog.official.attach_message_id.assert_called_once_with(7, 101)
+    cog.confirm_recorded.assert_awaited_once_with(interaction, cog.official.create_play_record.return_value)
     cog.repost_play.assert_not_awaited()
     thread.fetch_message.assert_awaited_once_with(thread.id)
-    if outcome == "kept":
-        cog.official.attach_message_id.assert_called_once_with(7, 101)
-        cog.official.attach_free_play_card.assert_not_called()
-        thread.delete.assert_not_awaited()
-    else:
-        cog.official.attach_free_play_card.assert_called_once_with(7, card_thread_id, 101)
-        cog.official.attach_message_id.assert_not_called()
-        thread.delete.assert_awaited_once()
-        assert card_thread_id in cog._recent_free_posts
-    if outcome == "moved":
-        interaction.message.delete.assert_not_awaited()
-        cog.staff_alert.assert_not_awaited()
-    else:
-        interaction.message.delete.assert_awaited_once()
-    if outcome == "delete_failed":
-        key, alert = cog.staff_alert.call_args.args
-        assert key == "free_play_original:7"
-        assert f"https://discord.com/channels/123/{card_thread_id}/101" in alert and "Manage Threads" in alert
+    thread.delete.assert_not_awaited()
+    source.delete.assert_not_awaited()
+    interaction.message.delete.assert_awaited_once()
+    cog.staff_alert.assert_not_awaited()
 
 
 @pytest.mark.parametrize("case", ["reply", "other_forum", "unauthorized", "testing"])

@@ -54,6 +54,17 @@ def test_generated_card_preserves_whole_slip_above_details_and_badge(size):
         assert card.crop((30, slip_height + 25, 850, card.height - 64)).getextrema()[0][0] < 30
 
 
+@pytest.mark.parametrize("status,message_id", [("open", None), ("regraded", "501"), ("win", "501")])
+def test_direct_free_play_reply_omits_repeated_slip_but_keeps_details(status, message_id):
+    data = play(tracking_scope="capper", free_play_thread_id="500", status=status, message_id=message_id)
+    slip = png((600, 250))
+    with Image.open(render_play_card(data, slip, None, "Server")) as reply, Image.open(
+        render_play_card({**data, "message_id": "500"}, slip, None, "Server")
+    ) as starter:
+        assert reply.size == (starter.width, starter.height - 500)
+        assert reply.tobytes() == starter.crop((0, 500, starter.width, starter.height)).tobytes()
+
+
 def test_capper_frame_overlays_generated_card_without_changing_default_cards():
     frame = frame_png()
     standard = render_play_card(play(), png(), png((120, 120), "#663399"), "Server")

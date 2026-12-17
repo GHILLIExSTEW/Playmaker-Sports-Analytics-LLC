@@ -46,6 +46,8 @@ def test_confirmation_uses_dedicated_channel(monkeypatch, load_settlement):
     assert len(followup.sent) == 1
     assert followup.sent[0]["content"] == "Bet recorded: Play #1"
     assert followup.sent[0]["ephemeral"] is True
+    assert followup.sent[0]["view"].edit_bet.label == "Edit bet"
+    assert followup.sent[0]["view"].owner_id == interaction.user.id
 
 
 def test_confirming_recorded_image_does_not_create_another_play(monkeypatch):
@@ -68,7 +70,7 @@ def test_confirming_recorded_image_does_not_create_another_play(monkeypatch):
 
     async def confirm():
         view = ConfirmImageView(submission, 42, {"legs": [{"odds": -110}]}, source_message_id=123)
-        interaction = SimpleNamespace(response=SimpleNamespace(defer=defer), followup=SimpleNamespace(send=send))
+        interaction = SimpleNamespace(channel=CapturingChannel(), response=SimpleNamespace(defer=defer), followup=SimpleNamespace(send=send))
         await view.confirm.callback(interaction)
     asyncio.run(confirm())
 

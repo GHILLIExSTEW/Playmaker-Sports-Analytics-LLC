@@ -155,6 +155,11 @@ def render_matchup_badge(away: bytes, home: bytes, size: int = 480) -> bytes:
 def render_play_card(
     play: dict, slip: bytes | None, badge: bytes | None, badge_label: str, frame: bytes | None = None,
 ) -> BytesIO:
+    # A direct Free Play already shows the slip in the capper's opening message.
+    thread_id = play.get("free_play_thread_id")
+    is_reply = thread_id is not None and str(thread_id) != str(play.get("message_id"))
+    if is_reply:
+        slip = None
     width, padding, text_width = 1200, 40, 790
     background, panel, white, muted = "#101925", "#182737", "#f5f7fb", "#b9cadb"
     status = str(play["status"])
@@ -183,7 +188,7 @@ def render_play_card(
             for line in wrap_card_text(draw, text, font, text_width)]
     text_height = sum(font.size + 14 for _, font, _ in rows)
     slip_image = None
-    slip_height = 140
+    slip_height = 0 if is_reply else 140
     if slip:
         with Image.open(BytesIO(slip)) as image:
             original = ImageOps.exif_transpose(image).convert("RGB")
@@ -197,7 +202,7 @@ def render_play_card(
     draw = ImageDraw.Draw(canvas)
     if slip_image:
         canvas.paste(slip_image, (0, 0))
-    else:
+    elif not is_reply:
         draw.text((padding, 50), "No original slip image available", font=body_font, fill=muted)
     draw.rectangle((0, slip_height, width, slip_height + panel_height), fill=panel)
     draw.rectangle((0, slip_height, width, slip_height + 5), fill=accent)

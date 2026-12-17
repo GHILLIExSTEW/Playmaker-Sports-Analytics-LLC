@@ -8,6 +8,20 @@ from src.services.official_play_service import OfficialPlayService
 import src.services.official_play_service as official_play_module
 
 
+@pytest.mark.parametrize("current_id,success", [("502", True), ("503", False)])
+def test_free_play_card_switch_guards_old_reply_and_recognizes_committed_retry(monkeypatch, current_id, success):
+    service = OfficialPlayService()
+    play = {
+        "id": 7, "user_id": 42, "tracking_scope": "capper", "status": "open",
+        "message_id": "501", "free_play_thread_id": "500",
+    }
+    update = Mock(return_value=SimpleNamespace(data=[]))
+    monkeypatch.setattr(official_play_module.supabase_service, "update", update)
+    monkeypatch.setattr(service, "_fetch_play", lambda _: {**play, "message_id": current_id})
+    assert service.replace_free_play_card_id(play, 502) is success
+    update.assert_called_once_with("plays", {"message_id": "502"}, play)
+
+
 def test_settle_play_updates_valid_play_columns(monkeypatch):
     service = OfficialPlayService()
     updates = []

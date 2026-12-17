@@ -327,11 +327,27 @@ class OfficialPlayService:
     def attach_message_id(self, play_id: int, message_id: int) -> dict:
         return supabase_service.update("plays", {"message_id": str(message_id)}, {"id": int(play_id)})
 
-    def attach_free_play_card(self, play_id: int, thread_id: int, message_id: int) -> dict:
-        """Track a Free Play card that was reposted into a new forum post."""
-        return supabase_service.update(
-            "plays", {"free_play_thread_id": str(thread_id), "message_id": str(message_id)}, {"id": int(play_id)},
+    def free_play_card_ids(self, thread_ids: list[int]) -> dict[int, int]:
+        cards = {}
+        for start in range(0, len(thread_ids), 100):
+            batch = [str(value) for value in thread_ids[start:start + 100]]
+            rows = supabase_service._execute(
+                lambda: supabase_service._ensure_client().table("plays").select("free_play_thread_id,message_id")
+                .eq("tracking_scope", "capper").in_("free_play_thread_id", batch).execute()
+            ).data
+            for row in rows:
+                if row["message_id"] and row["message_id"] != row["free_play_thread_id"]:
+                    cards[int(row["free_play_thread_id"])] = int(row["message_id"])
+        return cards
+
+    def replace_free_play_card_id(self, play: dict, message_id: int) -> bool:
+        """Switch only the still-current reply; never move the play to another thread."""
+        match = {key: play[key] for key in ("id", "user_id", "free_play_thread_id", "message_id", "status")}
+        updated = supabase_service.update(
+            "plays", {"message_id": str(message_id)}, {**match, "tracking_scope": "capper"},
         )
+        # A transport retry can find no match if the first write already committed.
+        return bool(updated.data) or self._fetch_play(play["id"])["message_id"] == str(message_id)
 
     def edit_play_record(self, play_id: int, units: float, team_name: str, selections: list[str], odds: list[int], note: str = "") -> dict:
         play = self._fetch_play(play_id)
