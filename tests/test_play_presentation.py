@@ -360,7 +360,8 @@ def test_free_play_backfill_missing_starter_requires_verified_lone_webhook_and_s
     play["status"] = "win"
     old.webhook_id = 888 if case == "unrelated_hook" else 777
     old.author = SimpleNamespace(id=old.webhook_id)
-    thread.message_count = 2 if case == "other_messages" else 1
+    thread.message_count = 0  # The gateway reported zero for threads with a surviving webhook reply.
+    thread.history.return_value.__aiter__.return_value = [old, starter] if case == "other_messages" else [old]
     thread.owner_id = 84 if case == "wrong_owner" else starter.author.id
     thread.owner = None
     thread.guild.fetch_member = AsyncMock(return_value=starter.author)

@@ -408,7 +408,7 @@ class PlayPresentation(commands.Cog):
             starter = await thread.fetch_message(thread.id)
         except discord.NotFound as exc:
             # Some legacy threads contain only the tracked webhook reply. Use the saved slip, never the reply image.
-            if exc.code != 10008 or not old.webhook_id or thread.message_count != 1:
+            if exc.code != 10008 or not old.webhook_id:
                 raise
             starter = None
             author = thread.owner or await thread.guild.fetch_member(thread.owner_id)
@@ -423,9 +423,14 @@ class PlayPresentation(commands.Cog):
         ):
             logger.info("free_play_backfill_pending_grade play=%s", play_id)
             return
-        async for reply in thread.history(after=old, limit=None):
-            if reply.webhook_id and has_play_card_image(reply, play_id):
-                raise RuntimeError("A matching webhook reply already exists. Check tracking before reposting.")
+        if starter is None:
+            # The gateway can report zero messages even when the tracked reply remains.
+            if [message.id async for message in thread.history(limit=2)] != [message_id]:
+                raise ValueError("Cannot recover a missing starter unless only the tracked webhook card remains.")
+        else:
+            async for reply in thread.history(after=old, limit=None):
+                if reply.webhook_id and has_play_card_image(reply, play_id):
+                    raise RuntimeError("A matching webhook reply already exists. Check tracking before reposting.")
         await self.replace_free_play_post(
             thread, author, play, build_play_card_embed(old, play), starter=starter, old=old,
         )
