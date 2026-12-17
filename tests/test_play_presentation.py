@@ -222,30 +222,66 @@ def test_publishing_unqualified_ballot_uses_regular_capper_card(monkeypatch, moc
 
 
 @pytest.mark.parametrize("direct", [True, False])
-def test_free_forum_cards_keep_capper_and_tail_in_the_right_post(monkeypatch, direct):
+def test_free_forum_cards_post_under_capper_with_tail(monkeypatch, direct):
     monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 303)
     presentation = cog()
+    hook = presentation.capper_webhook.return_value
     guild = SimpleNamespace(id=123)
     author = SimpleNamespace(display_name="Ace", display_avatar=SimpleNamespace(url="https://example.com/avatar.png"))
     forum = Mock(spec=discord.ForumChannel, id=303, guild=guild)
     forum.flags.require_tag = False
     thread = Mock(spec=discord.Thread, id=500, guild=guild, parent_id=303)
+    thread.name = "1u Devils PL"
+    tag = SimpleNamespace(id=9)
+    thread.applied_tags = [tag]
     data = {**payload(), "tracking_scope": "capper"}
     if direct:
         presentation.resolve_channel.return_value = thread
         request = SimpleNamespace(guild=guild, user=author)
         card = asyncio.run(presentation.publish_play_message(request, data, ("FREE_PLAYS_CHANNEL_ID", 500)))
-        assert card is thread.send.return_value
-        sent = thread.send.call_args.kwargs
+        assert card is hook.send.return_value
+        sent = hook.send.call_args.kwargs
+        assert sent["username"] == "Ace" and sent["avatar_url"] == "https://example.com/avatar.png"
+        assert sent["thread_name"] == "1u Devils PL" and sent["applied_tags"] == [tag] and sent["wait"]
+        assert sent["embed"].author.name is None
+        presentation.capper_webhook.assert_awaited_once_with(thread)
+        thread.send.assert_not_awaited()
     else:
         presentation.resolve_channel.return_value = forum
         card = asyncio.run(presentation.publish_capper_free_play(guild, author, data, slip=b"slip"))
         assert card is forum.create_thread.return_value.message
         sent = forum.create_thread.call_args.kwargs
-    assert sent["embed"].author.name == "Ace"
+        assert sent["embed"].author.name == "Ace"
+        presentation.capper_webhook.assert_not_awaited()
     assert sent["view"].children[0].custom_id == "pm:tail:7"
     assert sent["allowed_mentions"].to_dict()["roles"] == [module.ROOKIE_ROLE_ID, module.FREE_PLAY_ROLE_ID]
-    presentation.capper_webhook.assert_not_awaited()
+    presentation.staff_alert.assert_not_awaited()
+
+
+def test_rejected_free_play_replacement_keeps_card_in_capper_post(monkeypatch):
+    monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 303)
+    presentation = cog()
+
+    async def reject(**kwargs):
+        kwargs["file"].fp.read()
+        raise http_error()
+
+    presentation.capper_webhook.return_value.send.side_effect = reject
+    guild = SimpleNamespace(id=123)
+    author = SimpleNamespace(display_name="Ace", display_avatar=SimpleNamespace(url="https://example.com/avatar.png"))
+    thread = Mock(spec=discord.Thread, id=500, guild=guild, parent_id=303, applied_tags=[])
+    thread.name = "1u"
+    presentation.resolve_channel.return_value = thread
+    request = SimpleNamespace(guild=guild, user=author)
+    data = {**payload(), "tracking_scope": "capper"}
+    card = asyncio.run(presentation.publish_play_message(request, data, ("FREE_PLAYS_CHANNEL_ID", 500)))
+    assert card is thread.send.return_value
+    sent = thread.send.call_args.kwargs
+    assert sent["embed"].author.name == "Ace"
+    assert sent["file"].fp.read() == b"generated card"
+    assert sent["view"].children[0].custom_id == "pm:tail:7"
+    presentation.staff_alert.assert_awaited_once()
+    assert "Manage Webhooks" in presentation.staff_alert.call_args.args[1]
 
 
 @pytest.mark.parametrize("scope", ["capper", "official"])
@@ -428,6 +464,21 @@ def test_capper_webhook_reuses_only_bot_owned_named_hook():
     asyncio.run(run())
     channel.webhooks.assert_awaited_once()
     channel.create_webhook.assert_not_awaited()
+
+
+def test_webhook_card_in_forum_post_edits_through_parent_webhook():
+    presentation = cog()
+    del presentation.capper_webhook
+    own = SimpleNamespace(
+        id=777, name="Playmaker Capper Plays", user=SimpleNamespace(id=999), token="test", edit_message=AsyncMock(),
+    )
+    forum = SimpleNamespace(id=303, webhooks=AsyncMock(return_value=[own]), create_webhook=AsyncMock())
+    thread = Mock(spec=discord.Thread, id=500, parent_id=303, archived=True, locked=False)
+    thread.parent = forum
+    message = SimpleNamespace(id=501, webhook_id=777, channel=thread)
+    asyncio.run(presentation.edit_play_message(message, content="Updated"))
+    own.edit_message.assert_awaited_once_with(501, content="Updated", thread=thread)
+    assert thread.edit.await_args.kwargs["archived"] is False
 
 
 def test_settled_card_http_failure_alerts_without_undoing_result():

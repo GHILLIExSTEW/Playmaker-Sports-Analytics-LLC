@@ -327,6 +327,12 @@ class OfficialPlayService:
     def attach_message_id(self, play_id: int, message_id: int) -> dict:
         return supabase_service.update("plays", {"message_id": str(message_id)}, {"id": int(play_id)})
 
+    def attach_free_play_card(self, play_id: int, thread_id: int, message_id: int) -> dict:
+        """Track a Free Play card that was reposted into a new forum post."""
+        return supabase_service.update(
+            "plays", {"free_play_thread_id": str(thread_id), "message_id": str(message_id)}, {"id": int(play_id)},
+        )
+
     def edit_play_record(self, play_id: int, units: float, team_name: str, selections: list[str], odds: list[int], note: str = "") -> dict:
         play = self._fetch_play(play_id)
         if play.get("entry_payout"):

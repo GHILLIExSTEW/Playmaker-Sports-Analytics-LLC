@@ -121,6 +121,9 @@ class PlayPresentation(commands.Cog):
         self._webhook_lock = asyncio.Lock()
 
     async def capper_webhook(self, channel) -> discord.Webhook:
+        if isinstance(channel, discord.Thread):
+            # Thread and forum-post messages belong to their parent channel's webhook.
+            channel = channel.parent or await self.resolve_channel(channel.parent_id, "webhook parent channel", required=True)
         async with self._webhook_lock:
             if channel.id in self._capper_webhooks:
                 return self._capper_webhooks[channel.id]
@@ -147,6 +150,9 @@ class PlayPresentation(commands.Cog):
                     attachment = next((item for item in message.attachments if item.url == image_url), None)
                     if attachment is not None:
                         kwargs["embed"].set_image(url=f"attachment://{attachment.filename}")
+            if isinstance(message.channel, discord.Thread):
+                await prepare_play_edit(message)
+                kwargs["thread"] = message.channel
             await hook.edit_message(message.id, **kwargs)
         else:
             await prepare_play_edit(message)
@@ -229,9 +235,14 @@ class PlayPresentation(commands.Cog):
                 parent_id = channel.parent_id if isinstance(channel, discord.Thread) else channel.id
                 if parent_id != FREE_PLAYS_CHANNEL_ID:
                     raise ValueError("Capper forum cards must be posted in Free Plays.")
+                view = build_engagement_view(int(payload["play_id"]), 0)
+                if isinstance(channel, discord.Thread):
+                    card = await self.replace_free_play_post(channel, author, payload, embed=embed, file=file, view=view)
+                    if card is not None:
+                        return card
+                    file.reset()
                 return await send_play_card(
-                    channel, payload, **capper_play_mentions(free_play=True), embed=embed, file=file,
-                    view=build_engagement_view(int(payload["play_id"]), 0),
+                    channel, payload, **capper_play_mentions(free_play=True), embed=embed, file=file, view=view,
                 )
             embed.remove_author()
             hook = await self.capper_webhook(channel)
@@ -241,6 +252,34 @@ class PlayPresentation(commands.Cog):
             )
         finally:
             file.close()
+
+    async def replace_free_play_post(
+        self, thread: discord.Thread, author: discord.abc.User, payload: dict,
+        *, embed: discord.Embed, file: discord.File, view: discord.ui.View,
+    ) -> discord.Message | None:
+        """Open a card-first Free Plays post under the capper's name and avatar.
+
+        The caller retires the capper's slip post after tracking the new card. Returns None,
+        after alerting staff, when Discord rejects the post so the card can stay in the original thread.
+        """
+        webhook_embed = embed.copy()
+        webhook_embed.remove_author()
+        tags = list(thread.applied_tags or [])
+        try:
+            hook = await self.capper_webhook(thread)
+            return await hook.send(
+                username=author.display_name, avatar_url=author.display_avatar.url, wait=True,
+                thread_name=thread.name, **({"applied_tags": tags} if tags else {}),
+                **capper_play_mentions(free_play=True), embed=webhook_embed, file=file, view=view,
+            )
+        except discord.HTTPException as exc:
+            logger.warning("free_play_post_replace_failed play=%s thread=%s", payload.get("play_id"), thread.id, exc_info=True)
+            await self.staff_alert(
+                f"free_play_post:{payload.get('play_id')}",
+                f"Play #{payload.get('play_id')} was added to the capper's Free Plays post <#{thread.id}> because "
+                f"the bot could not open a replacement post. Check its Manage Webhooks permission. `{str(exc)[:500]}`",
+            )
+            return None
 
     async def update_play_message(self, message: discord.Message | None, play_id: int, result: str) -> None:
         if message is None:
