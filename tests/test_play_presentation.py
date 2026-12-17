@@ -353,6 +353,43 @@ def test_existing_free_play_replaces_entire_post_without_repinging(existing_free
     presentation.staff_alert.assert_not_awaited()
 
 
+@pytest.mark.parametrize("case", ["recover", "wrong_owner", "unrelated_hook", "other_messages", "missing_slip", "unknown_channel"])
+def test_free_play_backfill_missing_starter_requires_verified_lone_webhook_and_saved_slip(existing_free_play, case):
+    presentation, thread, starter, old, card = existing_free_play
+    play = presentation.official.get_play_for_message.return_value
+    play["status"] = "win"
+    old.webhook_id = 888 if case == "unrelated_hook" else 777
+    old.author = SimpleNamespace(id=old.webhook_id)
+    thread.message_count = 2 if case == "other_messages" else 1
+    thread.owner_id = 84 if case == "wrong_owner" else starter.author.id
+    thread.owner = None
+    thread.guild.fetch_member = AsyncMock(return_value=starter.author)
+    missing = discord.NotFound(
+        SimpleNamespace(status=404, reason="Not Found"), {"code": 10003 if case == "unknown_channel" else 10008},
+    )
+    thread.fetch_message.side_effect = [old, missing, old]
+    if case == "missing_slip":
+        module.play_card_service.free_play_files.side_effect = ValueError("Missing saved slip")
+
+    asyncio.run(presentation.on_ready())
+
+    hook = presentation.capper_webhook.return_value
+    if case != "recover":
+        thread.delete.assert_not_awaited()
+        hook.send.assert_not_awaited()
+        presentation.official.move_free_play_card.assert_not_called()
+        presentation.staff_alert.assert_awaited_once()
+        return
+    thread.guild.fetch_member.assert_awaited_once_with(starter.author.id)
+    assert module.play_card_service.free_play_files.await_args.kwargs["source"] is None
+    thread.delete.assert_awaited_once()
+    sent = hook.send.await_args.kwargs
+    assert sent["username"] == starter.author.display_name and sent["silent"]
+    assert sent["embed"].title.endswith("Win")
+    presentation.official.move_free_play_card.assert_called_once_with(play, card.channel.id, card.id)
+    presentation.staff_alert.assert_not_awaited()
+
+
 @pytest.mark.parametrize("case", ["testing", "locked", "archived", "starter", "other_author", "grading", "interrupted"])
 def test_free_play_backfill_skips_ineligible_or_already_posted_cards(existing_free_play, case):
     presentation, thread, starter, old, card = existing_free_play

@@ -402,11 +402,22 @@ class PlayPresentation(commands.Cog):
             if old.webhook_id == hook.id:
                 await self.edit_rendered_card(old, play, build_play_card_embed(old, play))
             return
-        starter = await thread.fetch_message(thread.id)
-        if starter.author.bot or str(starter.author.id) != str(play["discord_user_id"]):
-            raise ValueError("Free Play starter does not match the recorded capper.")
-        if not any((item.content_type or "").startswith("image/") for item in starter.attachments):
-            raise ValueError("Free Play starter no longer has a slip image.")
+        if str(thread.owner_id) != str(play["discord_user_id"]):
+            raise ValueError("Free Play thread owner does not match the recorded capper.")
+        try:
+            starter = await thread.fetch_message(thread.id)
+        except discord.NotFound as exc:
+            # Some legacy threads contain only the tracked webhook reply. Use the saved slip, never the reply image.
+            if exc.code != 10008 or not old.webhook_id or thread.message_count != 1:
+                raise
+            starter = None
+            author = thread.owner or await thread.guild.fetch_member(thread.owner_id)
+        else:
+            author = starter.author
+            if author.bot or author.id != thread.owner_id:
+                raise ValueError("Free Play starter does not match the recorded capper.")
+            if not any((item.content_type or "").startswith("image/") for item in starter.attachments):
+                raise ValueError("Free Play starter no longer has a slip image.")
         if play["status"] in SETTLEABLE_STATUSES and any(
             str(r.emoji) in {WIN_REACTION, LOSS_REACTION, VOID_REACTION, PARTIAL_REACTION} for r in old.reactions
         ):
@@ -416,7 +427,7 @@ class PlayPresentation(commands.Cog):
             if reply.webhook_id and has_play_card_image(reply, play_id):
                 raise RuntimeError("A matching webhook reply already exists. Check tracking before reposting.")
         await self.replace_free_play_post(
-            thread, starter.author, play, build_play_card_embed(old, play), starter=starter, old=old,
+            thread, author, play, build_play_card_embed(old, play), starter=starter, old=old,
         )
 
     async def edit_rendered_card(self, message: discord.Message, play: dict, embed: discord.Embed) -> None:

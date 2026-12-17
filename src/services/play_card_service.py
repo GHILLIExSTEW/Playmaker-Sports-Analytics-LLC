@@ -376,6 +376,11 @@ class PlayCardService:
                     logger.warning("play_card_api_artwork_unavailable play=%s label=%s", play["id"], label, exc_info=True)
             details = leg.get("details") or {}
             away_name, home_name = details.get("away_name"), details.get("home_name")
+            if play.get("free_play_thread_id") and not (away_name or home_name) and details.get("sport") == "other":
+                # Individual totals can name both players in the selection without home/away grading fields.
+                matchup = re.search(r"\bin ([^\d\n]+?) vs?\.? ([^\d\n]+)$", leg.get("selection") or "", re.IGNORECASE)
+                if matchup:
+                    away_name, home_name = matchup.groups()
             if play.get("free_play_thread_id") and away_name and home_name:
                 label = f"{away_name} @ {home_name}"
                 if label in seen:
@@ -407,6 +412,8 @@ class PlayCardService:
         legs: list[dict] | None = None, source: discord.Message | None = None,
     ) -> dict:
         assets = await asyncio.to_thread(self.load, int(play["id"]))
+        if play.get("free_play_thread_id") and slip is None and source is None and not (assets and assets.get("slip_base64")):
+            raise ValueError("Cannot replace a Free Play without a saved slip.")
         if assets is not None and legs:
             badge, label = await self.badge(play, legs)
             if badge is not None:

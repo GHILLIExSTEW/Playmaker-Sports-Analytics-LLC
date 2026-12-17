@@ -440,6 +440,25 @@ def test_free_play_uses_matchup_initials_when_logos_are_unavailable(cards, monke
     card.close()
 
 
+def test_free_play_without_starter_or_saved_slip_never_creates_placeholder_assets(cards):
+    data = play(tracking_scope="capper", free_play_thread_id="500", message_id="501")
+    with pytest.raises(ValueError, match="saved slip"):
+        asyncio.run(cards.service.free_play_files(data, cards.guild, legs=[]))
+    cards.service.db.upsert.assert_not_called()
+
+
+def test_free_play_player_total_uses_names_in_selection_for_artwork_only(cards):
+    leg = {"selection": "Over 70.5 total points in Alex Smith v Blake Jones",
+           "details": {"sport": "other", "market": "total", "away_name": None, "home_name": None}}
+    data = play(tracking_scope="capper", free_play_thread_id="500", stars=None)
+    badge, label = asyncio.run(cards.service.badge(data, [leg]))
+    assert label == "Alex Smith @ Blake Jones"
+    with Image.open(BytesIO(badge)) as image:
+        assert image.getpixel((110, 110))[3] == 255
+    assert leg["details"]["away_name"] is None and leg["details"]["home_name"] is None
+    assert asyncio.run(cards.service.badge(play(), [leg])) == (None, "Server icon")
+
+
 def test_team_logo_can_resolve_without_a_current_matching_game():
     db = Mock()
     service = PlayCardService(db)
