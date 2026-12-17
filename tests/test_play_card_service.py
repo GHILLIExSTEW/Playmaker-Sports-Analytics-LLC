@@ -4,7 +4,7 @@ from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 import pytest
 import requests
 
@@ -413,15 +413,33 @@ def test_free_play_starter_uses_matchup_thumbnail_and_full_saved_slip(cards, mon
         assert thumb.filename == "playmaker-matchup-232.png" and card.filename == "playmaker-card-232.png"
         with Image.open(thumb.fp) as image:
             assert image.size == (480, 480)
-            assert image.getpixel((110, 370))[:3] == (255, 0, 0)
-            assert image.getpixel((370, 110))[:3] == (0, 0, 255)
-            assert image.getpixel((110, 110))[3] == 255
+            assert image.getpixel((130, 300))[:3] == (255, 0, 0)
+            assert image.getpixel((350, 90))[:3] == (0, 0, 255)
+            assert image.crop((0, 405, 480, 455)).getextrema()[0][1] > 150
         with Image.open(card.fp) as image:
             assert image.getpixel((600, 499)) == (0, 255, 0)
             assert image.height > 860
         thumb.close()
         card.close()
     assert base64.b64decode(cards.saved[232]["slip_base64"]) == original
+
+
+@pytest.mark.parametrize("away,home", [
+    ("Witold Stechly", "Miroslaw Warzecha"),
+    ("Arkadiusz Skupinski", "Andriej Fomin"),
+])
+def test_free_play_thumbnail_matches_full_card_panel_including_wrapped_names(cards, away, home):
+    leg = {"selection": f"Over 59.5 total points in {away} v {home}", "details": {"sport": "other"}}
+    data = play(tracking_scope="capper", free_play_thread_id="500", stars=None, status="win")
+    thumb, card = asyncio.run(cards.service.free_play_files(data, cards.guild, legs=[leg], slip=png()))
+    assert thumb.description == f"{away} @ {home}"
+    with Image.open(thumb.fp) as preview, Image.open(card.fp) as full:
+        # The 500px slip and the 64px branding strip are outside the matchup panel.
+        panel = full.crop((900, 510, 1180, full.height - 74))
+        expected = ImageOps.pad(panel, (480, 480), Image.Resampling.LANCZOS, color=panel.getpixel((0, 0)))
+        assert preview.convert("RGB").tobytes() == expected.tobytes()
+    thumb.close()
+    card.close()
 
 
 @pytest.mark.parametrize("download_fails", [False, True])
@@ -434,7 +452,7 @@ def test_free_play_uses_matchup_initials_when_logos_are_unavailable(cards, monke
     thumb, card = asyncio.run(cards.service.free_play_files(data, cards.guild, legs=[leg], slip=png()))
     assert thumb.description == "Away Player @ Home Player"
     with Image.open(thumb.fp) as image:
-        assert image.getpixel((110, 110))[3] == 255
+        assert image.convert("RGBA").getchannel("A").getextrema() == (255, 255)
     cards.guild.icon.read.assert_not_awaited()
     thumb.close()
     card.close()

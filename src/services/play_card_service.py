@@ -25,6 +25,8 @@ from src.services.tracker_image_service import _font, _wrap_text
 logger = logging.getLogger("official_play_bot")
 MAX_ASSET_BYTES = 12 * 1024 * 1024
 CARD_PREFIX = "playmaker-card-"
+PANEL_COLOR = "#182737"
+MUTED_COLOR = "#b9cadb"
 
 
 def wrap_card_text(draw: ImageDraw.ImageDraw, text: str, font, width: int) -> list[str]:
@@ -165,6 +167,21 @@ def render_matchup_badge(away: bytes, home: bytes, size: int = 480, *, backslash
     return output.getvalue()
 
 
+def _badge_panel(badge: bytes | None, label: str) -> Image.Image:
+    font = _font(24)
+    measure = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    lines = wrap_card_text(measure, unicodedata.normalize("NFKC", label), font, 240)
+    panel = Image.new("RGB", (280, 310 + len(lines) * 30), PANEL_COLOR)
+    if badge:
+        with Image.open(BytesIO(badge)) as image:
+            logo = ImageOps.contain(ImageOps.exif_transpose(image).convert("RGBA"), (240, 240), Image.Resampling.LANCZOS)
+        panel.paste(logo, ((panel.width - logo.width) // 2, 30), logo)
+    draw = ImageDraw.Draw(panel)
+    for index, line in enumerate(lines):
+        draw.text((20, 280 + index * 30), line, font=font, fill=MUTED_COLOR)
+    return panel
+
+
 def render_play_card(
     play: dict, slip: bytes | None, badge: bytes | None, badge_label: str, frame: bytes | None = None,
 ) -> BytesIO:
@@ -174,7 +191,7 @@ def render_play_card(
     if is_reply:
         slip = None
     width, padding, text_width = 1200, 40, 790
-    background, panel, white, muted = "#101925", "#182737", "#f5f7fb", "#b9cadb"
+    background, white = "#101925", "#f5f7fb"
     status = str(play["status"])
     accent = "#34d399" if status == "win" else "#fbbf24" if status in {"loss", "void", "partial", "regraded", "not_official"} else "#55b8ed"
     title_font, body_font, small_font = _font(38, True), _font(28), _font(24)
@@ -185,7 +202,7 @@ def render_play_card(
         (f"Stake: {float(play['units']):g}u    Odds: {int(play['odds']):+d}", body_font, white),
     ]
     if play.get("team_approval") and slip:
-        details.append(("Original slip above: capper's personal wager, not the official team stake.", small_font, muted))
+        details.append(("Original slip above: capper's personal wager, not the official team stake.", small_font, MUTED_COLOR))
     amount = (
         f"Net profit: {SettlementService.tally_for_result(status, float(play['units']), play['odds']):+g}u"
         if status in {"win", "loss", "partial", "void"}
@@ -209,15 +226,15 @@ def render_play_card(
             if slip_height > 10000:
                 raise ValueError("The slip is too tall for a readable combined card. Staff review is required.")
             slip_image = original.resize((width, slip_height), Image.Resampling.LANCZOS)
-    badge_lines = wrap_card_text(draw, unicodedata.normalize("NFKC", badge_label), small_font, 240)
-    panel_height = max(360, text_height + padding * 2, 330 + len(badge_lines) * 30)
+    badge_panel = _badge_panel(badge, badge_label)
+    panel_height = max(360, text_height + padding * 2, badge_panel.height + 20)
     canvas = Image.new("RGB", (width, slip_height + panel_height + 64), background)
     draw = ImageDraw.Draw(canvas)
     if slip_image:
         canvas.paste(slip_image, (0, 0))
     elif not is_reply:
-        draw.text((padding, 50), "No original slip image available", font=body_font, fill=muted)
-    draw.rectangle((0, slip_height, width, slip_height + panel_height), fill=panel)
+        draw.text((padding, 50), "No original slip image available", font=body_font, fill=MUTED_COLOR)
+    draw.rectangle((0, slip_height, width, slip_height + panel_height), fill=PANEL_COLOR)
     draw.rectangle((0, slip_height, width, slip_height + 5), fill=accent)
     y = slip_height + padding
     for text, font, color in rows:
@@ -235,14 +252,9 @@ def render_play_card(
                 ]
                 draw.polygon(points, fill=color)
         y += font.size + 14
-    if badge:
-        with Image.open(BytesIO(badge)) as image:
-            logo = ImageOps.contain(ImageOps.exif_transpose(image).convert("RGBA"), (240, 240), Image.Resampling.LANCZOS)
-        canvas.paste(logo, (920 + (240 - logo.width) // 2, slip_height + padding), logo)
-    for index, line in enumerate(badge_lines):
-        draw.text((920, slip_height + 290 + index * 30), line, font=small_font, fill=muted)
+    canvas.paste(badge_panel, (900, slip_height + 10))
     branding = "CAPPER PLAYS  |  CAPPER TRACKING" if play.get("tracking_scope") == "capper" else "PLAYMAKER PICKS  |  OFFICIAL TEAM TRACKING"
-    draw.text((padding, canvas.height - 46), branding, font=small_font, fill=muted)
+    draw.text((padding, canvas.height - 46), branding, font=small_font, fill=MUTED_COLOR)
     if frame:
         with Image.open(BytesIO(frame)) as image:
             overlay = ImageOps.exif_transpose(image).convert("RGBA").resize(canvas.size, Image.Resampling.LANCZOS)
@@ -478,7 +490,7 @@ class PlayCardService:
         assets = await self._assets(play, guild, slip=slip, legs=legs, source=source)
         if not assets["slip_base64"]:
             raise ValueError("Cannot replace a Free Play without a saved slip.")
-        thumbnail = await asyncio.to_thread(self._thumbnail, assets["badge_base64"])
+        thumbnail = await asyncio.to_thread(self._thumbnail, assets["badge_base64"], assets["badge_label"])
         card = await self._card_file({**play, "message_id": None}, guild, assets)
         return [
             discord.File(thumbnail, filename=f"playmaker-matchup-{play['id']}.png", description=assets["badge_label"][:1024]),
@@ -486,11 +498,11 @@ class PlayCardService:
         ]
 
     @staticmethod
-    def _thumbnail(encoded: str) -> BytesIO:
+    def _thumbnail(encoded: str, label: str) -> BytesIO:
+        panel = _badge_panel(base64.b64decode(encoded, validate=True), label)
+        square = ImageOps.pad(panel, (480, 480), Image.Resampling.LANCZOS, color=PANEL_COLOR)
         output = BytesIO()
-        with Image.open(BytesIO(base64.b64decode(encoded, validate=True))) as image:
-            square = ImageOps.pad(image.convert("RGBA"), (480, 480), Image.Resampling.LANCZOS, color="#101925")
-            square.save(output, format="PNG")
+        square.save(output, format="PNG")
         output.seek(0)
         return output
 
