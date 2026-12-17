@@ -25,6 +25,8 @@ from src.services.tracker_image_service import _font, _wrap_text
 logger = logging.getLogger("official_play_bot")
 MAX_ASSET_BYTES = 12 * 1024 * 1024
 CARD_PREFIX = "playmaker-card-"
+MATCHUP_PREFIX = "playmaker-matchup-"
+FORUM_PREVIEW_SIZE = (128, 128)
 PANEL_COLOR = "#182737"
 MUTED_COLOR = "#b9cadb"
 
@@ -167,6 +169,10 @@ def render_matchup_badge(away: bytes, home: bytes, size: int = 480, *, backslash
     return output.getvalue()
 
 
+def _use_matchup_artwork(play: dict) -> bool:
+    return bool(play.get("free_play_thread_id") or play.get("forum_preview"))
+
+
 def _badge_panel(badge: bytes | None, label: str) -> Image.Image:
     font = _font(24)
     measure = ImageDraw.Draw(Image.new("RGB", (1, 1)))
@@ -295,7 +301,7 @@ class PlayCardService:
                     matches.append((candidate, match))
             if len(matches) == 1:
                 details, found = matches[0]
-        if play.get("free_play_thread_id") and details.get("away_name") and details.get("home_name"):
+        if _use_matchup_artwork(play) and details.get("away_name") and details.get("home_name"):
             return self.matchup_artwork(details, found[0] if found else None)
         if found is None:
             # Artwork may use a unique cached team logo without a matching game;
@@ -330,7 +336,7 @@ class PlayCardService:
         return url, event[f"{side}_name"] if url else "Server icon"
 
     def matchup_artwork(self, details: dict, event: dict | None = None) -> tuple[tuple[str, str] | None, str]:
-        """Resolve both sides of a matchup for Free Plays, totals and props."""
+        """Resolve both sides of a matchup for forum previews, totals and props."""
         sport = details["sport"]
         away_name = (event or {}).get("away_name") or details.get("away_name")
         home_name = (event or {}).get("home_name") or details.get("home_name")
@@ -368,6 +374,7 @@ class PlayCardService:
     async def badge(self, play: dict, legs: list[dict]) -> tuple[bytes | None, str]:
         images = []
         seen = set()
+        matchup_art = _use_matchup_artwork(play)
         for leg in legs[:10]:
             url, label = await asyncio.to_thread(self.artwork, play, [leg])
             if url in seen:
@@ -378,7 +385,7 @@ class PlayCardService:
                     if isinstance(url, tuple):
                         away, home = [await asyncio.to_thread(download_artwork, item) for item in url]
                         data = await asyncio.to_thread(
-                            render_matchup_badge, away, home, backslash=bool(play.get("free_play_thread_id")),
+                            render_matchup_badge, away, home, backslash=matchup_art,
                         )
                     else:
                         data = await asyncio.to_thread(download_artwork, url)
@@ -388,12 +395,12 @@ class PlayCardService:
                     logger.warning("play_card_api_artwork_unavailable play=%s label=%s", play["id"], label, exc_info=True)
             details = leg.get("details") or {}
             away_name, home_name = details.get("away_name"), details.get("home_name")
-            if play.get("free_play_thread_id") and not (away_name or home_name) and details.get("sport") == "other":
+            if matchup_art and not (away_name or home_name) and details.get("sport") == "other":
                 # Individual totals can name both players in the selection without home/away grading fields.
                 matchup = re.search(r"\bin ([^\d\n]+?) vs?\.? ([^\d\n]+)$", leg.get("selection") or "", re.IGNORECASE)
                 if matchup:
                     away_name, home_name = matchup.groups()
-            if play.get("free_play_thread_id") and away_name and home_name:
+            if matchup_art and away_name and home_name:
                 label = f"{away_name} @ {home_name}"
                 if label in seen:
                     continue
@@ -424,7 +431,7 @@ class PlayCardService:
         legs: list[dict] | None = None, source: discord.Message | None = None,
     ) -> dict:
         assets = await asyncio.to_thread(self.load, int(play["id"]))
-        if play.get("free_play_thread_id") and slip is None and source is None and not (assets and assets.get("slip_base64")):
+        if _use_matchup_artwork(play) and slip is None and source is None and not (assets and assets.get("slip_base64")):
             raise ValueError("Cannot replace a Free Play without a saved slip.")
         if assets is not None and legs:
             badge, label = await self.badge(play, legs)
@@ -438,7 +445,7 @@ class PlayCardService:
             if slip is None and source is not None:
                 attachment = next((item for item in source.attachments if (item.content_type or "").startswith("image/")), None)
                 if attachment is not None:
-                    if attachment.filename.startswith((CARD_PREFIX, "playmaker-matchup-")):
+                    if attachment.filename.startswith((CARD_PREFIX, MATCHUP_PREFIX)):
                         raise ValueError("Original slip artwork is missing from storage; cannot regenerate from a previously generated card.")
                     slip = await attachment.read()
                 else:
@@ -483,24 +490,35 @@ class PlayCardService:
         assets = await self._assets(play, guild, slip=slip, legs=legs, source=source)
         return await self._card_file(play, guild, assets)
 
-    async def free_play_files(
+    async def forum_files(
         self, play: dict, guild: discord.Guild, *, legs: list[dict],
         slip: bytes | None = None, source: discord.Message | None = None,
     ) -> list[discord.File]:
+        free_play = play.get("tracking_scope") == "capper"
+        if free_play:
+            play = {**play, "forum_preview": True, "message_id": None}
         assets = await self._assets(play, guild, slip=slip, legs=legs, source=source)
-        if not assets["slip_base64"]:
+        if free_play and not assets["slip_base64"]:
             raise ValueError("Cannot replace a Free Play without a saved slip.")
-        thumbnail = await asyncio.to_thread(self._thumbnail, assets["badge_base64"], assets["badge_label"])
-        card = await self._card_file({**play, "message_id": None}, guild, assets)
-        return [
-            discord.File(thumbnail, filename=f"playmaker-matchup-{play['id']}.png", description=assets["badge_label"][:1024]),
-            card,
-        ]
+        preview = await self.forum_preview(play, legs, assets)
+        card = await self._card_file(play, guild, assets)
+        return [preview, card]
+
+    async def forum_preview(self, play: dict, legs: list[dict], assets: dict) -> discord.File:
+        # Official cards keep their selected team or player artwork, independently of the forum cover.
+        badge, label = None, ""
+        if play.get("tracking_scope") == "official" and legs:
+            badge, label = await self.badge({**play, "forum_preview": True}, legs)
+        if badge is None:
+            badge = base64.b64decode(assets["badge_base64"], validate=True)
+            label = assets["badge_label"]
+        thumbnail = await asyncio.to_thread(self._thumbnail, badge, label)
+        return discord.File(thumbnail, filename=f"{MATCHUP_PREFIX}{play['id']}.png", description=label[:1024])
 
     @staticmethod
-    def _thumbnail(encoded: str, label: str) -> BytesIO:
-        panel = _badge_panel(base64.b64decode(encoded, validate=True), label)
-        square = ImageOps.pad(panel, (480, 480), Image.Resampling.LANCZOS, color=PANEL_COLOR)
+    def _thumbnail(badge: bytes, label: str) -> BytesIO:
+        panel = _badge_panel(badge, label)
+        square = ImageOps.pad(panel, FORUM_PREVIEW_SIZE, Image.Resampling.LANCZOS, color=PANEL_COLOR)
         output = BytesIO()
         square.save(output, format="PNG")
         output.seek(0)

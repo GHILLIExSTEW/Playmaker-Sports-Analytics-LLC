@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 
 import discord
 import httpx
@@ -18,7 +19,9 @@ from src.play_settlement import SETTLEABLE_STATUSES
 from src.services.official_play_service import OfficialPlayService
 from src.services.play_features_service import PlayFeaturesService
 from src.services.play_service import PlayService
-from src.services.play_card_service import CARD_PREFIX, download_artwork, play_card_service
+from src.services.play_card_service import (
+    CARD_PREFIX, FORUM_PREVIEW_SIZE, MATCHUP_PREFIX, download_artwork, play_card_service,
+)
 
 logger = logging.getLogger("official_play_bot")
 
@@ -54,12 +57,32 @@ def has_play_card_image(message: discord.Message, play_id: int) -> bool:
     )
 
 
-def bind_free_play_images(embed: discord.Embed, files: list[discord.File]) -> None:
-    thumbnail, card = files
-    embed.remove_author().clear_fields()
-    embed.description = None
-    embed.set_thumbnail(url=f"attachment://{thumbnail.filename}")
-    embed.set_image(url=f"attachment://{card.filename}")
+def has_forum_preview(message: discord.Message) -> bool:
+    if not message.attachments:
+        return False
+    first = message.attachments[0]
+    return first.filename.startswith(MATCHUP_PREFIX) and (first.width, first.height) == FORUM_PREVIEW_SIZE
+
+
+@asynccontextmanager
+async def rendered_play_files(
+    play: dict, guild: discord.Guild, embed: discord.Embed, *, forum: bool,
+    legs: list[dict] | None = None, slip: bytes | None = None, source: discord.Message | None = None,
+) -> AsyncIterator[list[discord.File]]:
+    if forum:
+        files = await play_card_service.forum_files(play, guild, legs=legs or [], slip=slip, source=source)
+    else:
+        files = [await play_card_service.file(play, guild, legs=legs, slip=slip, source=source)]
+    try:
+        embed.clear_fields()
+        if forum:
+            # Discord uses the first standalone attachment for the forum row, not the embed thumbnail.
+            embed.set_thumbnail(url=None)
+        embed.set_image(url=f"attachment://{files[-1].filename}")
+        yield files
+    finally:
+        for file in files:
+            file.close()
 
 
 def build_settled_play_embed(message: discord.Message, play_id: int, result: str) -> discord.Embed:
@@ -104,7 +127,12 @@ def build_engagement_view(play_id: int, tails: int) -> discord.ui.View:
     return view
 
 
-async def send_play_card(channel, payload: dict, **kwargs) -> discord.Message:
+async def send_play_card(channel, payload: dict, *, files: list[discord.File] | None = None, **kwargs) -> discord.Message:
+    if files:
+        if len(files) == 1:
+            kwargs["file"] = files[0]
+        else:
+            kwargs["files"] = files
     if isinstance(channel, discord.ForumChannel):
         if channel.flags.require_tag:
             name = "Free Plays" if channel.id == FREE_PLAYS_CHANNEL_ID else "Official Picks"
@@ -205,18 +233,13 @@ class PlayPresentation(commands.Cog):
             embed.set_image(url=payload["image_url"])
         if payload.get("tracking_scope") == "official":
             card_play = {**payload, "id": payload["play_id"], "status": "open"}
-            file = await play_card_service.file(
-                card_play, interaction.guild,
+            embed.description = None
+            async with rendered_play_files(
+                card_play, interaction.guild, embed, forum=isinstance(channel, discord.ForumChannel),
                 slip=await asyncio.to_thread(download_artwork, payload["image_url"]) if payload.get("image_url") else None,
                 legs=payload.get("leg_records"),
-            )
-            try:
-                embed.clear_fields()
-                embed.description = None
-                embed.set_image(url=f"attachment://{file.filename}")
-                return await send_play_card(channel, payload, embed=embed, file=file)
-            finally:
-                file.close()
+            ) as files:
+                return await send_play_card(channel, payload, embed=embed, files=files)
         return await send_play_card(channel, payload, embed=embed)
 
     async def publish_capper_free_play(
@@ -251,28 +274,24 @@ class PlayPresentation(commands.Cog):
             if channel.guild.id != guild.id or str(channel.id) != payload.get("free_play_thread_id"):
                 raise ValueError("Free Play submission does not match the original post.")
             return await self.replace_free_play_post(channel, author, card_play, embed, slip=slip)
-        file = await play_card_service.file(
-            card_play, guild, slip=slip, legs=payload.get("leg_records"),
-        )
-        try:
-            embed.clear_fields()
-            embed.description = None
-            embed.set_image(url=f"attachment://{file.filename}")
-            if isinstance(channel, discord.ForumChannel):
-                if channel.id != FREE_PLAYS_CHANNEL_ID:
-                    raise ValueError("Capper forum cards must be posted in Free Plays.")
+        forum = isinstance(channel, discord.ForumChannel)
+        if forum and channel.id != FREE_PLAYS_CHANNEL_ID:
+            raise ValueError("Capper forum cards must be posted in Free Plays.")
+        embed.description = None
+        async with rendered_play_files(
+            card_play, guild, embed, forum=forum, slip=slip, legs=payload.get("leg_records"),
+        ) as files:
+            if forum:
                 return await send_play_card(
-                    channel, payload, **capper_play_mentions(free_play=True), embed=embed, file=file,
+                    channel, payload, **capper_play_mentions(free_play=True), embed=embed, files=files,
                     view=build_engagement_view(int(payload["play_id"]), 0),
                 )
             embed.remove_author()
             hook = await self.capper_webhook(channel)
             return await hook.send(
                 username=author.display_name, avatar_url=author.display_avatar.url, wait=True,
-                **capper_play_mentions(free_play=channel.id == FREE_PLAYS_CHANNEL_ID), embed=embed, file=file,
+                **capper_play_mentions(free_play=channel.id == FREE_PLAYS_CHANNEL_ID), embed=embed, file=files[0],
             )
-        finally:
-            file.close()
 
     async def replace_free_play_post(
         self, thread: discord.Thread, author: discord.abc.User, play: dict, embed: discord.Embed,
@@ -309,11 +328,11 @@ class PlayPresentation(commands.Cog):
             {"silent": True, "allowed_mentions": discord.AllowedMentions.none()}
             if old else capper_play_mentions(free_play=True)
         )
-        files = await play_card_service.free_play_files(
-            play, thread.guild, legs=legs, slip=slip, source=starter,
-        )
-        try:
-            bind_free_play_images(embed, files)
+        embed.remove_author()
+        embed.description = None
+        async with rendered_play_files(
+            play, thread.guild, embed, forum=True, legs=legs, slip=slip, source=starter,
+        ) as files:
             view = build_engagement_view(play_id, tails)
             if old:
                 current = await thread.fetch_message(old.id)
@@ -332,9 +351,6 @@ class PlayPresentation(commands.Cog):
                 thread_name=title, applied_tags=tags, username=username, avatar_url=avatar_url,
                 wait=True, **mentions, embed=embed, files=files, view=view,
             )
-        finally:
-            for file in files:
-                file.close()
         if card.channel.id in {thread.id, forum.id} or card.webhook_id != hook.id:
             raise RuntimeError(f"Discord did not return a new webhook thread for Free Play #{play_id}.")
         logger.info("free_play_post_created play=%s source=%s thread=%s card=%s", play_id, thread.id, card.channel.id, card.id)
@@ -342,7 +358,7 @@ class PlayPresentation(commands.Cog):
         has_tail = any(
             getattr(item, "custom_id", None) == f"pm:tail:{play_id}" for row in card.components for item in row.children
         )
-        if not has_play_card_image(card, play_id) or not any(e.thumbnail.url for e in card.embeds) or not has_tail:
+        if not has_play_card_image(card, play_id) or not has_forum_preview(card) or not has_tail:
             link = f"https://discord.com/channels/{thread.guild.id}/{card.channel.id}/{card.id}"
             await self.staff_alert(
                 f"free_play_incomplete:{play_id}", f"Check Play #{play_id} at {link}: card image, thumbnail or Tail button missing.",
@@ -388,7 +404,7 @@ class PlayPresentation(commands.Cog):
         old = await thread.fetch_message(message_id)
         if self.bot.user is None or (not old.webhook_id and old.author.id != self.bot.user.id):
             return
-        if thread.id == message_id and (not old.webhook_id or any(embed.thumbnail.url for embed in old.embeds)):
+        if thread.id == message_id and (not old.webhook_id or has_forum_preview(old)):
             return
         play = await asyncio.to_thread(self.official.get_play_for_message, message_id)
         if not play or play.get("tracking_scope") != "capper" or play.get("free_play_thread_id") != str(thread.id):
@@ -397,7 +413,7 @@ class PlayPresentation(commands.Cog):
         if not has_play_card_image(old, play_id):
             raise ValueError("Tracked message is not the expected generated Free Play card.")
         if thread.id == message_id:
-            # Earlier webhook starters already replaced their upload. Add only the missing preview.
+            # Upgrade earlier webhook starters in place, without reposting or pinging roles.
             hook = await self.capper_webhook(thread)
             if old.webhook_id == hook.id:
                 await self.edit_rendered_card(old, play, build_play_card_embed(old, play))
@@ -437,20 +453,16 @@ class PlayPresentation(commands.Cog):
 
     async def edit_rendered_card(self, message: discord.Message, play: dict, embed: discord.Embed) -> None:
         legs = await asyncio.to_thread(self.official.get_play_legs, int(play["id"]))
-        if play.get("free_play_thread_id") and str(message.id) == str(play["free_play_thread_id"]):
-            files = await play_card_service.free_play_files(play, message.guild, source=message, legs=legs)
-            bind_free_play_images(embed, files)
-        else:
-            file = await play_card_service.file(play, message.guild, source=message, legs=legs)
-            embed.clear_fields()
-            embed.description = None
-            embed.set_image(url=f"attachment://{file.filename}")
-            files = [file]
-        try:
+        channel = getattr(message, "channel", None)
+        forum = str(message.id) == play.get("free_play_thread_id") or (
+            isinstance(channel, discord.Thread) and channel.id == message.id
+            and channel.parent_id in {FREE_PLAYS_CHANNEL_ID, OFFICIAL_CHANNEL_ID}
+        )
+        embed.description = None
+        async with rendered_play_files(
+            play, message.guild, embed, forum=forum, source=message, legs=legs,
+        ) as files:
             await self.edit_play_message(message, embed=embed, attachments=files)
-        finally:
-            for file in files:
-                file.close()
 
     async def update_play_message(self, message: discord.Message | None, play_id: int, result: str) -> None:
         if message is None:

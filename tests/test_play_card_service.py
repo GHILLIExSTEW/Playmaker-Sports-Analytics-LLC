@@ -406,16 +406,16 @@ def test_free_play_starter_uses_matchup_thumbnail_and_full_saved_slip(cards, mon
     data = play(tracking_scope="capper", free_play_thread_id="500", message_id="501", stars=None)
     original = png((600, 250), "#00ff00")
     for status in ("open", "win"):
-        files = asyncio.run(service.free_play_files(
+        files = asyncio.run(service.forum_files(
             {**data, "status": status}, cards.guild, legs=[leg], slip=original if status == "open" else None,
         ))
         thumb, card = files
         assert thumb.filename == "playmaker-matchup-232.png" and card.filename == "playmaker-card-232.png"
         with Image.open(thumb.fp) as image:
-            assert image.size == (480, 480)
-            assert image.getpixel((130, 300))[:3] == (255, 0, 0)
-            assert image.getpixel((350, 90))[:3] == (0, 0, 255)
-            assert image.crop((0, 405, 480, 455)).getextrema()[0][1] > 150
+            assert image.size == (128, 128)
+            assert image.getpixel((32, 80))[:3] == (255, 0, 0)
+            assert image.getpixel((96, 25))[:3] == (0, 0, 255)
+            assert image.crop((0, 108, 128, 122)).getextrema()[0][1] > 150
         with Image.open(card.fp) as image:
             assert image.getpixel((600, 499)) == (0, 255, 0)
             assert image.height > 860
@@ -424,20 +424,43 @@ def test_free_play_starter_uses_matchup_thumbnail_and_full_saved_slip(cards, mon
     assert base64.b64decode(cards.saved[232]["slip_base64"]) == original
 
 
-@pytest.mark.parametrize("away,home", [
-    ("Witold Stechly", "Miroslaw Warzecha"),
-    ("Arkadiusz Skupinski", "Andriej Fomin"),
+@pytest.mark.parametrize("away,home,thread_id", [
+    ("Witold Stechly", "Miroslaw Warzecha", "500"),
+    ("Arkadiusz Skupinski", "Andriej Fomin", None),
 ])
-def test_free_play_thumbnail_matches_full_card_panel_including_wrapped_names(cards, away, home):
+def test_free_play_thumbnail_matches_full_card_panel_including_wrapped_names(cards, away, home, thread_id):
     leg = {"selection": f"Over 59.5 total points in {away} v {home}", "details": {"sport": "other"}}
-    data = play(tracking_scope="capper", free_play_thread_id="500", stars=None, status="win")
-    thumb, card = asyncio.run(cards.service.free_play_files(data, cards.guild, legs=[leg], slip=png()))
+    data = play(tracking_scope="capper", free_play_thread_id=thread_id, stars=None, status="win")
+    thumb, card = asyncio.run(cards.service.forum_files(data, cards.guild, legs=[leg], slip=png()))
     assert thumb.description == f"{away} @ {home}"
     with Image.open(thumb.fp) as preview, Image.open(card.fp) as full:
         # The 500px slip and the 64px branding strip are outside the matchup panel.
         panel = full.crop((900, 510, 1180, full.height - 74))
-        expected = ImageOps.pad(panel, (480, 480), Image.Resampling.LANCZOS, color=panel.getpixel((0, 0)))
+        expected = ImageOps.pad(panel, (128, 128), Image.Resampling.LANCZOS, color=panel.getpixel((0, 0)))
         assert preview.convert("RGB").tobytes() == expected.tobytes()
+    thumb.close()
+    card.close()
+
+
+@pytest.mark.parametrize("slip", [None, png()])
+def test_official_forum_preview_keeps_full_card_and_saved_team_artwork(cards, monkeypatch, slip):
+    def artwork(data, legs):
+        if data.get("forum_preview"):
+            return ("away", "home"), "Away @ Home"
+        return "home", "Home"
+
+    cards.service.artwork = artwork
+    monkeypatch.setattr("src.services.play_card_service.download_artwork", lambda url: png(
+        (200, 200), "#ff0000" if url == "away" else "#0000ff",
+    ))
+    thumb, card = asyncio.run(cards.service.forum_files(play(), cards.guild, legs=[{"selection": "Home ML"}], slip=slip))
+    assert thumb.description == "Away @ Home"
+    with Image.open(thumb.fp) as preview:
+        assert preview.size == (128, 128)
+        assert preview.getpixel((32, 80)) == (255, 0, 0)
+        assert preview.getpixel((96, 25)) == (0, 0, 255)
+    assert cards.saved[232]["badge_label"] == "Home"
+    assert card.fp.getvalue() == render_play_card(play(), slip, png((200, 200), "#0000ff"), "Home").getvalue()
     thumb.close()
     card.close()
 
@@ -449,7 +472,7 @@ def test_free_play_uses_matchup_initials_when_logos_are_unavailable(cards, monke
         monkeypatch.setattr("src.services.play_card_service.download_artwork", Mock(side_effect=requests.Timeout()))
     leg = {"details": {"sport": "other", "away_name": "Away Player", "home_name": "Home Player"}}
     data = play(tracking_scope="capper", free_play_thread_id="500", stars=None)
-    thumb, card = asyncio.run(cards.service.free_play_files(data, cards.guild, legs=[leg], slip=png()))
+    thumb, card = asyncio.run(cards.service.forum_files(data, cards.guild, legs=[leg], slip=png()))
     assert thumb.description == "Away Player @ Home Player"
     with Image.open(thumb.fp) as image:
         assert image.convert("RGBA").getchannel("A").getextrema() == (255, 255)
@@ -461,7 +484,7 @@ def test_free_play_uses_matchup_initials_when_logos_are_unavailable(cards, monke
 def test_free_play_without_starter_or_saved_slip_never_creates_placeholder_assets(cards):
     data = play(tracking_scope="capper", free_play_thread_id="500", message_id="501")
     with pytest.raises(ValueError, match="saved slip"):
-        asyncio.run(cards.service.free_play_files(data, cards.guild, legs=[]))
+        asyncio.run(cards.service.forum_files(data, cards.guild, legs=[]))
     cards.service.db.upsert.assert_not_called()
 
 

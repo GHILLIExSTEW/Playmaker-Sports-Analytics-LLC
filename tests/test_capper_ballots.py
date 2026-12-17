@@ -139,7 +139,7 @@ def test_approved_ballot_uses_team_identity_rating_and_vote_units(monkeypatch, y
     cog.staff_alert.assert_not_awaited()
 
 
-def test_official_forum_creates_one_post_with_card_tail_and_saved_thread():
+def test_official_forum_creates_one_post_with_card_tail_and_saved_thread(forum_files):
     cog = make_cog()
     forum = Mock(spec=discord.ForumChannel, id=100, guild=SimpleNamespace(id=123))
     forum.flags.require_tag = False
@@ -159,7 +159,9 @@ def test_official_forum_creates_one_post_with_card_tail_and_saved_thread():
     assert "Private capper" not in sent["name"] and len(sent["name"]) <= 100
     assert sent["content"] == f"<@&{module.HIGHROLLER_ROLE_ID}>"
     assert sent["allowed_mentions"].to_dict() == {"roles": [module.HIGHROLLER_ROLE_ID], "parse": []}
-    assert sent["embed"].image.url == f"attachment://{sent['file'].filename}"
+    assert [f.filename for f in sent["files"]] == ["playmaker-matchup-7.png", "playmaker-card-7.png"]
+    assert sent["embed"].image.url == "attachment://playmaker-card-7.png"
+    assert sent["embed"].thumbnail.url is None and sent["embed"].author.name == "Playmaker Picks Team"
     assert sent["view"].children[0].custom_id == "pm:tail:7"
     cog.official.attach_message_id.assert_called_once_with(7, 800)
     assert cog.store.finish.call_args.kwargs["official_channel_id"] == "800"

@@ -53,6 +53,22 @@ def mock_play_cards(monkeypatch):
     monkeypatch.setattr(play_card_service, "file", mock)
     return mock
 
+
+@pytest.fixture
+def forum_files(monkeypatch):
+    from io import BytesIO
+    from unittest.mock import AsyncMock
+    import discord
+    from src.services.play_card_service import play_card_service
+
+    files = AsyncMock(return_value=[
+        discord.File(BytesIO(b"matchup"), filename="playmaker-matchup-7.png"),
+        discord.File(BytesIO(b"card"), filename="playmaker-card-7.png"),
+    ])
+    monkeypatch.setattr(play_card_service, "forum_files", files)
+    return files
+
+
 @pytest.fixture
 def load_presentation(monkeypatch):
     import src.bot as bot_module

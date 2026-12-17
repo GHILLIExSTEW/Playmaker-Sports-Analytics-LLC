@@ -1,5 +1,4 @@
 import asyncio
-from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 
@@ -222,7 +221,7 @@ def test_publishing_unqualified_ballot_uses_regular_capper_card(monkeypatch, moc
     assert mock_play_cards.call_args.kwargs["slip"] == slip
 
 
-def test_free_forum_ballot_creates_card_without_deleting_any_post(monkeypatch, mock_play_cards):
+def test_free_forum_ballot_creates_card_without_deleting_any_post(monkeypatch, forum_files):
     monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 303)
     presentation = cog()
     guild = SimpleNamespace(id=123)
@@ -235,7 +234,10 @@ def test_free_forum_ballot_creates_card_without_deleting_any_post(monkeypatch, m
     assert card is forum.create_thread.return_value.message
     sent = forum.create_thread.call_args.kwargs
     assert sent["embed"].author.name == "Ace"
-    assert "free_play_thread_id" not in mock_play_cards.call_args.args[0]
+    assert "free_play_thread_id" not in forum_files.call_args.args[0]
+    assert [f.filename for f in sent["files"]] == ["playmaker-matchup-7.png", "playmaker-card-7.png"]
+    assert sent["embed"].thumbnail.url is None
+    assert sent["embed"].image.url == "attachment://playmaker-card-7.png"
     presentation.capper_webhook.assert_not_awaited()
     assert sent["view"].children[0].custom_id == "pm:tail:7"
     assert sent["allowed_mentions"].to_dict()["roles"] == [module.ROOKIE_ROLE_ID, module.FREE_PLAY_ROLE_ID]
@@ -243,7 +245,7 @@ def test_free_forum_ballot_creates_card_without_deleting_any_post(monkeypatch, m
 
 
 @pytest.fixture
-def existing_free_play(monkeypatch):
+def existing_free_play(forum_files):
     presentation = cog()
     forum = Mock(spec=discord.ForumChannel, id=module.FREE_PLAYS_CHANNEL_ID)
     forum.flags.require_tag = True
@@ -263,8 +265,8 @@ def existing_free_play(monkeypatch):
     )
     card = SimpleNamespace(
         id=502, webhook_id=777, channel=SimpleNamespace(id=502), jump_url="https://discord.com/channels/@me/502/502",
-        embeds=[discord.Embed().set_thumbnail(url="https://example.com/playmaker-matchup-7.png")],
-        attachments=[SimpleNamespace(filename="playmaker-card-7.png", content_type="image/png")],
+        embeds=[discord.Embed().set_image(url="https://example.com/playmaker-card-7.png")],
+        attachments=[SimpleNamespace(filename="playmaker-matchup-7.png", content_type="image/png", width=128, height=128)],
         components=[SimpleNamespace(children=[SimpleNamespace(custom_id="pm:tail:7")])], delete=AsyncMock(),
     )
     thread.fetch_message.side_effect = {500: starter, 501: old, 502: card}.__getitem__
@@ -279,10 +281,6 @@ def existing_free_play(monkeypatch):
     }
     presentation.official._fetch_play.return_value = presentation.official.get_play_for_message.return_value
     presentation.official.get_play_legs.return_value = [{"selection": "Home ML"}]
-    monkeypatch.setattr(module.play_card_service, "free_play_files", AsyncMock(return_value=[
-        discord.File(BytesIO(b"matchup"), filename="playmaker-matchup-7.png"),
-        discord.File(BytesIO(b"card"), filename="playmaker-card-7.png"),
-    ]))
     return presentation, thread, starter, old, card
 
 
@@ -295,7 +293,7 @@ def test_direct_free_play_prepares_images_then_deletes_and_creates_new_webhook_t
     events = []
 
     async def remove(**kwargs):
-        module.play_card_service.free_play_files.assert_awaited_once()
+        module.play_card_service.forum_files.assert_awaited_once()
         presentation.capper_webhook.assert_awaited_once_with(thread.parent)
         events.append("delete")
 
@@ -316,7 +314,8 @@ def test_direct_free_play_prepares_images_then_deletes_and_creates_new_webhook_t
     assert sent["allowed_mentions"].to_dict()["roles"] == [module.ROOKIE_ROLE_ID, module.FREE_PLAY_ROLE_ID]
     assert sent["view"].children[0].custom_id == "pm:tail:7"
     assert [f.filename for f in sent["files"]] == ["playmaker-matchup-7.png", "playmaker-card-7.png"]
-    assert sent["embed"].thumbnail.url == "attachment://playmaker-matchup-7.png"
+    assert sent["embed"].thumbnail.url is None
+    assert sent["embed"].author.name is None
     assert sent["embed"].image.url == "attachment://playmaker-card-7.png"
     thread.send.assert_not_awaited()
     starter.delete.assert_not_awaited()
@@ -370,7 +369,7 @@ def test_free_play_backfill_missing_starter_requires_verified_lone_webhook_and_s
     )
     thread.fetch_message.side_effect = [old, missing, old]
     if case == "missing_slip":
-        module.play_card_service.free_play_files.side_effect = ValueError("Missing saved slip")
+        module.play_card_service.forum_files.side_effect = ValueError("Missing saved slip")
 
     asyncio.run(presentation.on_ready())
 
@@ -382,7 +381,7 @@ def test_free_play_backfill_missing_starter_requires_verified_lone_webhook_and_s
         presentation.staff_alert.assert_awaited_once()
         return
     thread.guild.fetch_member.assert_awaited_once_with(starter.author.id)
-    assert module.play_card_service.free_play_files.await_args.kwargs["source"] is None
+    assert module.play_card_service.forum_files.await_args.kwargs["source"] is None
     thread.delete.assert_awaited_once()
     sent = hook.send.await_args.kwargs
     assert sent["username"] == starter.author.display_name and sent["silent"]
@@ -426,7 +425,7 @@ def test_free_play_preflight_failure_never_creates_a_duplicate_or_deletes_the_so
     elif failure == "wrong_forum":
         presentation.capper_webhook.return_value.channel_id = 999
     elif failure == "artwork":
-        module.play_card_service.free_play_files.side_effect = ValueError("missing slip")
+        module.play_card_service.forum_files.side_effect = ValueError("missing slip")
     elif failure == "new_reaction":
         changed = SimpleNamespace(**{**vars(old), "reactions": [SimpleNamespace(emoji=module.WIN_REACTION)]})
         thread.fetch_message.side_effect = [old, starter, changed]
@@ -451,7 +450,8 @@ def test_free_play_preflight_failure_never_creates_a_duplicate_or_deletes_the_so
 def test_free_play_missing_thumbnail_alert_links_to_the_guild_even_if_not_cached(existing_free_play):
     presentation, thread, starter, old, card = existing_free_play
     thread.guild.id = 123
-    card.embeds = []
+    card.attachments = []
+    card.embeds[0].set_thumbnail(url="https://example.com/playmaker-matchup-7.png")
     asyncio.run(presentation.on_ready())
     presentation.official.move_free_play_card.assert_called_once()
     alert = presentation.staff_alert.await_args.args[1]
@@ -473,7 +473,7 @@ def test_free_play_failure_after_delete_alerts_without_replaying_or_removing_new
     presentation.staff_alert.assert_awaited_once()
 
 
-@pytest.mark.parametrize("operation", ["settle", "refresh", "backfill"])
+@pytest.mark.parametrize("operation", ["settle", "refresh", "backfill", "resize"])
 def test_replacement_starter_retains_both_images_on_edit(existing_free_play, monkeypatch, operation):
     presentation, thread, starter, old, card = existing_free_play
     play = presentation.official._fetch_play.return_value
@@ -484,11 +484,18 @@ def test_replacement_starter_retains_both_images_on_edit(existing_free_play, mon
     monkeypatch.setattr(module, "find_free_play_reply", AsyncMock(return_value=card))
     if operation == "settle":
         asyncio.run(presentation.update_play_message(card, 7, "win"))
-    elif operation == "backfill":
-        card.embeds = []
+    elif operation in {"backfill", "resize"}:
+        preview = card.attachments[0]
+        if operation == "backfill":
+            card.attachments = []
+            card.embeds[0].set_thumbnail(url="https://example.com/playmaker-matchup-7.png")
+        else:
+            preview.width = preview.height = 64
         card.channel.fetch_message.return_value = card
         asyncio.run(presentation.backfill_free_play_post(card.channel, card.id))
-        card.embeds = [discord.Embed().set_thumbnail(url="https://example.com/playmaker-matchup-7.png")]
+        preview.width = preview.height = 128
+        card.attachments = [preview]
+        card.embeds[0].set_thumbnail(url=None)
         asyncio.run(presentation.backfill_free_play_post(card.channel, card.id))
         presentation.capper_webhook.return_value.edit_message.assert_awaited_once()
         presentation.capper_webhook.return_value.send.assert_not_awaited()
@@ -497,7 +504,7 @@ def test_replacement_starter_retains_both_images_on_edit(existing_free_play, mon
         asyncio.run(presentation.refresh_play_card(card.guild, 7))
     edit = presentation.capper_webhook.return_value.edit_message.await_args
     assert edit.args == (502,) and edit.kwargs["thread"] is card.channel
-    assert edit.kwargs["embed"].thumbnail.url == "attachment://playmaker-matchup-7.png"
+    assert edit.kwargs["embed"].thumbnail.url is None
     assert edit.kwargs["embed"].image.url == "attachment://playmaker-card-7.png"
     assert [f.filename for f in edit.kwargs["attachments"]] == ["playmaker-matchup-7.png", "playmaker-card-7.png"]
     presentation.staff_alert.assert_not_awaited()
@@ -556,6 +563,34 @@ def test_publishing_official_play_does_not_add_rookie_mention(monkeypatch):
     assert sent["embed"].author.name == presentation.bot.user.display_name
 
 
+def test_official_forum_preview_survives_grading_without_reposting_or_ping(forum_files):
+    presentation = cog()
+    presentation.bot.user = SimpleNamespace(id=999, display_name="Team", display_avatar=SimpleNamespace(url="https://cdn/team"))
+    guild = SimpleNamespace(id=123)
+    forum = Mock(spec=discord.ForumChannel, id=module.OFFICIAL_CHANNEL_ID, guild=guild)
+    forum.flags.require_tag = False
+    presentation.resolve_channel.return_value = forum
+    data = {**payload(), "tracking_scope": "official", "legs": 1}
+    asyncio.run(presentation.publish_play_message(SimpleNamespace(guild=guild), data))
+    sent = forum.create_thread.await_args.kwargs
+    assert sent["embed"].author.name == "Team"
+    assert sent["embed"].thumbnail.url is None
+    assert sent["embed"].image.url == "attachment://playmaker-card-7.png"
+    assert [f.filename for f in sent["files"]] == ["playmaker-matchup-7.png", "playmaker-card-7.png"]
+    presentation.official._fetch_play.return_value = {**data, "id": 7, "status": "win"}
+    card = SimpleNamespace(
+        id=500, guild=guild, channel=Mock(spec=discord.Thread, id=500, parent_id=forum.id, archived=False),
+        embeds=[sent["embed"]], attachments=[], edit=AsyncMock(),
+    )
+    asyncio.run(presentation.update_play_message(card, 7, "win"))
+    edit = card.edit.await_args.kwargs
+    assert edit["embed"].title.endswith("Win") and edit["embed"].author.name == "Team"
+    assert [f.filename for f in edit["attachments"]] == ["playmaker-matchup-7.png", "playmaker-card-7.png"]
+    assert "content" not in edit and "view" not in edit
+    forum.create_thread.assert_awaited_once()
+    presentation.staff_alert.assert_not_awaited()
+
+
 def test_publish_missing_channel_raises_without_claiming_success():
     presentation = cog()
     presentation.resolve_channel.return_value = None
@@ -584,7 +619,7 @@ def test_capper_card_regenerates_on_settlement_and_refresh(operation, mock_play_
     else:
         asyncio.run(presentation.refresh_play_card(message.guild, 7))
     mock_play_cards.assert_awaited_once_with(
-        play, message.guild, source=message, legs=presentation.official.get_play_legs.return_value,
+        play, message.guild, source=message, legs=presentation.official.get_play_legs.return_value, slip=None,
     )
     edited = message.edit.call_args.kwargs
     assert edited["embed"].author.name == "Ace"

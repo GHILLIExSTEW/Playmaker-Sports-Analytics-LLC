@@ -13,11 +13,10 @@ from discord.ext import commands, tasks
 from src.config import CAPPER_BALLOT_CHANNEL_ID, GUILD_ID, HIGHROLLER_ROLE_ID, OFFICIAL_CHANNEL_ID
 from src.capper_chat_votes import ChatVoteCoordinator
 from src.services.ballot_vote_service import POLICY_VERSION, ballot_rating
-from src.play_presentation import build_engagement_view, build_play_embed, send_play_card
+from src.play_presentation import build_engagement_view, build_play_embed, rendered_play_files, send_play_card
 from src.services.image_play_service import BallotUnreadable, ImagePlayService, image_play_service
 from src.services.official_play_service import OfficialPlayService
 from src.services.play_service import PlayService
-from src.services.play_card_service import play_card_service
 from src.services.supabase_service import supabase_service
 
 logger = logging.getLogger("official_play_bot")
@@ -301,15 +300,10 @@ class CapperBallots(commands.Cog):
         )
         embed = build_play_embed(payload)
         embed.set_author(name=self.bot.user.display_name, icon_url=self.bot.user.display_avatar.url)
-        file = await play_card_service.file(
-            {**payload, "id": payload["play_id"], "status": "open"}, message.guild, slip=slip, legs=legs,
-        )
-        try:
-            kwargs = {}
-            if file is not None:
-                embed.clear_fields()
-                embed.set_image(url=f"attachment://{file.filename}")
-                kwargs["file"] = file
+        async with rendered_play_files(
+            {**payload, "id": payload["play_id"], "status": "open"}, message.guild, embed,
+            forum=isinstance(channel, discord.ForumChannel), slip=slip, legs=legs,
+        ) as files:
             if decision.get("event_starts_at") and datetime.now(timezone.utc) >= datetime.fromisoformat(decision["event_starts_at"]):
                 raise ValueError("The earliest event started before the official post could be sent.")
             if decision.get("team_limit_day") and datetime.now(ZoneInfo("America/New_York")).date().isoformat() != decision["team_limit_day"]:
@@ -322,11 +316,8 @@ class CapperBallots(commands.Cog):
                 allowed_mentions=discord.AllowedMentions(
                     everyone=False, users=False, roles=[discord.Object(id=HIGHROLLER_ROLE_ID)], replied_user=False,
                 ),
-                embed=embed, view=build_engagement_view(int(payload["play_id"]), 0), **kwargs,
+                embed=embed, view=build_engagement_view(int(payload["play_id"]), 0), files=files,
             )
-        finally:
-            if file is not None:
-                file.close()
         await asyncio.to_thread(self.official.attach_message_id, payload["play_id"], published.id)
         await asyncio.to_thread(
             self.store.finish, message.id, "published", official_message_id=str(published.id),
