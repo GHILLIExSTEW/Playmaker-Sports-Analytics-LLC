@@ -256,6 +256,7 @@ def test_image_intake_opens_review_without_recording(monkeypatch):
 
 def test_free_forum_confirmation_credits_capper_and_uses_replacement_link(monkeypatch):
     monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 1582269786027597855)
+    monkeypatch.setattr(module, "FREE_PLAY_STARTER_DELAYS", (0,))
     cog = submission()
     cog.images.extract_play.return_value = {**parsed(), "units": None}
     cog.official.get_play_for_message.return_value = None
@@ -298,10 +299,35 @@ def test_free_forum_confirmation_credits_capper_and_uses_replacement_link(monkey
     assert cog.confirm_recorded.await_args.args[1]["free_play_thread_id"] == "101"
     cog.confirm_recorded.assert_awaited_once_with(interaction, cog.official.create_play_record.return_value)
     cog.repost_play.assert_not_awaited()
-    thread.fetch_message.assert_awaited_once_with(thread.id)
+    thread.fetch_message.assert_not_awaited()
     source.delete.assert_not_awaited()
     interaction.message.delete.assert_not_awaited()
     cog.staff_alert.assert_not_awaited()
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_free_forum_thread_create_waits_for_late_starter(monkeypatch, readable):
+    monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 303)
+    monkeypatch.setattr(module, "FREE_PLAY_STARTER_DELAYS", (0, 0, 0))
+    cog = submission()
+    cog.images.extract_play.return_value = parsed()
+    source = message()
+    thread = Mock(spec=discord.Thread, id=source.id, parent_id=303, jump_url="https://discord.com/channels/1/8")
+    thread.name = "2u"
+    source.channel = thread
+    late = discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), {"code": 10008, "message": "Unknown Message"})
+    thread.fetch_message.side_effect = [late, source] if readable else [late] * 3
+
+    asyncio.run(cog.on_thread_create(thread))
+
+    assert thread.fetch_message.await_count == (2 if readable else 3)
+    if readable:
+        thread.send.assert_awaited_once()
+        cog.staff_alert.assert_not_awaited()
+    else:
+        thread.send.assert_not_awaited()
+        cog.staff_alert.assert_awaited_once()
+        assert thread.jump_url in cog.staff_alert.await_args.args[1]
 
 
 @pytest.mark.parametrize("case", ["reply", "other_forum", "unauthorized", "testing"])

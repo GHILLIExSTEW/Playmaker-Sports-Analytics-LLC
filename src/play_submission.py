@@ -20,6 +20,10 @@ from src.services.play_service import MAX_FREE_PLAY_UNITS, PlayService
 
 logger = logging.getLogger("official_play_bot")
 
+# Discord can announce a new forum post before its attached starter message is readable.
+FREE_PLAY_STARTER_DELAYS = (1.0, 2.0, 4.0, 8.0)
+UNKNOWN_MESSAGE = 10008
+
 
 def is_free_play_thread(channel: object) -> TypeGuard[discord.Thread]:
     return isinstance(channel, discord.Thread) and channel.parent_id == FREE_PLAYS_CHANNEL_ID
@@ -113,15 +117,31 @@ class PlaySubmission(commands.Cog):
 
     @commands.Cog.listener()
     async def on_thread_create(self, thread: discord.Thread) -> None:
-        if not is_free_play_thread(thread) or self.get_testing() or thread.id in self._recent_free_posts:
+        if not is_free_play_thread(thread) or self.get_testing():
             return
-        # The starter message event can arrive before Discord caches the new thread.
-        try:
-            starter = await thread.fetch_message(thread.id)
-        except discord.HTTPException as exc:
-            await self.staff_alert("free_play_intake", f"Could not read Free Plays starter {thread.id}: {exc}")
+        # Fallback for a starter message event that arrived before Discord cached the new thread.
+        # on_message normally handles the starter first and records it in _recent_free_posts.
+        for delay in FREE_PLAY_STARTER_DELAYS:
+            await asyncio.sleep(delay)
+            if thread.id in self._recent_free_posts:
+                return
+            try:
+                starter = await thread.fetch_message(thread.id)
+            except discord.NotFound as exc:
+                if exc.code == UNKNOWN_MESSAGE:
+                    continue
+                logger.info("free_play_thread_gone thread=%s code=%s", thread.id, exc.code)
+                return
+            except discord.HTTPException as exc:
+                await self.staff_alert("free_play_intake", f"Could not read Free Plays starter {thread.id}: {exc}")
+                return
+            await self.handle_message(starter)
             return
-        await self.handle_message(starter)
+        await self.staff_alert(
+            "free_play_intake",
+            f"Free Plays post {thread.jump_url} still had no readable opening message after "
+            f"{sum(FREE_PLAY_STARTER_DELAYS):g}s. If the capper got no review prompt, ask them to make a new post.",
+        )
 
     async def handle_message(self, message: discord.Message) -> bool:
         """Return whether this message consumes routing; prefix commands stay in the bot."""
