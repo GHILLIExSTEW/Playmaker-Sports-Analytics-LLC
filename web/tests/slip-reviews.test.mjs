@@ -125,6 +125,21 @@ test('invalid intake is durably claimed once per source fingerprint and stays pr
   await db.exec('reset role')
 })
 
+test('health ignores closed legacy failures but reports partly published or delivered reviews', async (t) => {
+  const db = await compatibilitySetup(t)
+  await db.exec(await readFile(new URL('../../supabase/migrations/20261218200500_capper_review_health_closed_legacy.sql', import.meta.url), 'utf8'))
+  await db.exec(`insert into capper_ballots(message_id, policy_version, state, review, decision, official_message_id) values
+    ('601', 'slip-v1', 'failed', '{}', null, null),
+    ('602', 'slip-v1', 'failed', '{"personal_free_play":{"state":"sent"}}', null, null),
+    ('603', 'slip-v1', 'failed', '{"personal_free_play":{"state":"sending"}}', null, null),
+    ('604', 'slip-v1', 'failed', '{}', '{"outcome":"processing"}', null),
+    ('605', 'slip-v1', 'failed', '{}', null, '801'),
+    ('606', 'slip-v1', 'processing', '{}', null, null)`)
+  await db.exec('set role service_role')
+  assert.equal((await db.query('select capper_review_health() as health')).rows[0].health.interrupted, 4)
+  await db.exec('reset role')
+})
+
 test('record refresh is revision-driven, corrections/reopens requeue, and stale acknowledgments never lose work', async (t) => {
   const db = await compatibilitySetup(t)
   const work = async () => (await db.query('select * from capper_review_record_work')).rows
