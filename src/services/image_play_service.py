@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 import re
 import time
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -16,6 +18,8 @@ from src.config import (
 )
 from src.services.play_service import PlayService
 from src.services.supabase_service import supabase_service
+
+EASTERN = ZoneInfo("America/New_York")
 
 
 class BallotUnreadable(ValueError):
@@ -133,6 +137,11 @@ class ImagePlayService:
         prompt = self.PROMPT
         if not image_url:
             prompt = prompt.replace("Read this betting slip.", "Read the bet from the supplied Discord text.")
+        # Slips usually omit the year; without today's date models pick a past year with the same weekday.
+        prompt += (
+            f" Today is {datetime.now(EASTERN).date().isoformat()} in America/New_York; "
+            "when a date has no year, use the year that puts it nearest today."
+        )
         if allow_missing_odds:
             prompt += (
                 " If a leg's odds are not shown or not clearly legible, set that leg's odds to null; "

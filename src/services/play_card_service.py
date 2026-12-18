@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from datetime import datetime, timezone
 from io import BytesIO
 import logging
 import math
@@ -289,14 +290,16 @@ class PlayCardService:
         details = clean_leg_details(leg.get("details") or {})
         if not details:
             return None, "Playmaker Picks"
-        found = self.features.find_event(details, play.get("created_at", "")) if details.get("event_date") or play.get("created_at") else None
-        if found is None and (details.get("event_date") or play.get("created_at")):
+        # A card rendered while publishing has no saved created_at yet; its play was posted just now.
+        posted = play.get("created_at") or datetime.now(timezone.utc).isoformat()
+        found = self.features.find_event(details, posted)
+        if found is None:
             # OCR can mislabel the sport. Artwork alone may recover it from one
             # unambiguous full matchup/date; do not change the grading metadata.
             matches = []
             for sport in sorted(GRADABLE_SPORTS - {details["sport"]}):
                 candidate = {**details, "sport": sport}
-                match = self.features.find_event(candidate, play.get("created_at", ""))
+                match = self.features.find_event(candidate, posted)
                 if match is not None:
                     matches.append((candidate, match))
             if len(matches) == 1:

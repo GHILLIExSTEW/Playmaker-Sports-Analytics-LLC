@@ -65,6 +65,41 @@ def test_team_matches_requires_meaningful_fragment():
     assert not team_matches("", "Lakers")
 
 
+@pytest.mark.parametrize(("slip", "api", "expected"), [
+    ("SF 49ers", "San Francisco 49ers", True),
+    ("LA Chargers", "Los Angeles Chargers", True),
+    ("Los Angeles Clippers", "LA Clippers", True),
+    ("Jackson St", "Jackson State", True),
+    ("NY Jets", "New York Giants", False),
+    ("LA Rams", "Los Angeles Chargers", False),
+])
+def test_team_matches_city_codes(slip, api, expected):
+    assert team_matches(slip, api) is expected
+
+
+def test_find_event_ignores_slip_date_far_from_posting():
+    event = {
+        "event_id": 515712, "start_at": "2026-12-18T02:00:00Z", "home_name": "Oklahoma",
+        "away_name": "Jackson State", "status_code": "NS", "home_score": None, "away_score": None,
+    }
+    query = Mock()
+    for method in ("select", "eq", "gte", "lt"):
+        getattr(query, method).return_value = query
+    query.execute.return_value = SimpleNamespace(data=[event])
+    client = Mock()
+    client.table.return_value = query
+    service = PlayFeaturesService(database=Mock())
+    service.db._ensure_client.return_value = client
+    service.db._execute.side_effect = lambda operation: operation()
+    details = {"sport": "basketball", "home_name": "Oklahoma", "away_name": "Jackson St", "event_date": "2020-12-17"}
+
+    found = service.find_event(details, "2026-12-17T21:20:42+00:00")
+
+    assert found[0]["id"] == "515712"
+    query.gte.assert_called_once_with("start_at", "2026-12-17T09:20:42+00:00")
+    query.lt.assert_called_once_with("start_at", "2026-12-21T21:20:42+00:00")
+
+
 def test_grade_leg_moneyline_spread_total():
     assert grade_leg({"market": "moneyline", "side": "home"}, final(110, 100)) == "win"
     assert grade_leg({"market": "moneyline", "side": "away"}, final(110, 100)) == "loss"

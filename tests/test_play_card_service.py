@@ -1,5 +1,6 @@
 import asyncio
 import base64
+from datetime import datetime, timezone
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
@@ -538,6 +539,24 @@ def test_artwork_recovers_ocr_sport_only_from_unique_full_matchup_without_changi
     assert service.artwork(play(), [leg]) == ("https://media.api-sports.io/logo.png", "Coastal Carolina")
     assert leg["details"]["sport"] == "other"
     assert db.select.call_args.args[2]["sport_slug"] == "ncaa"
+
+
+def test_card_rendered_while_publishing_finds_game_without_saved_created_at():
+    db = Mock()
+    service = PlayCardService(db)
+    service.features.find_event = Mock(return_value=({"id": "515712", "home_name": "Oklahoma", "away_name": "Jackson State"}, False))
+    db.select.return_value = SimpleNamespace(data=[{
+        "away_logo": "https://media.api-sports.io/jsu.png", "home_logo": "https://media.api-sports.io/ou.png",
+    }])
+    leg = {"selection": "Under 143.5", "details": {
+        "sport": "basketball", "market": "total", "side": "under", "line": 143.5,
+        "home_name": "Oklahoma", "away_name": "Jackson St",
+    }}
+    before = datetime.now(timezone.utc)
+    assert service.artwork(play(tracking_scope="capper", forum_preview=True), [leg]) == (
+        ("https://media.api-sports.io/jsu.png", "https://media.api-sports.io/ou.png"), "Jackson State @ Oklahoma",
+    )
+    assert before <= datetime.fromisoformat(service.features.find_event.call_args.args[1]) <= datetime.now(timezone.utc)
 
 
 def test_multileg_badge_includes_each_unique_available_logo(cards, monkeypatch):

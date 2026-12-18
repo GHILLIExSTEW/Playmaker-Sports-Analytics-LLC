@@ -27,6 +27,8 @@ FINAL_CODES = {"FT", "AOT", "AP"}
 LEG_TEXT_FIELDS = ("sport", "home_name", "away_name", "event_date", "market", "side", "scope")
 SETTLED_RESULTS = {"win", "loss", "void", "partial"}
 SUGGEST_LOOKBACK = timedelta(days=14)
+# A slip's game date further than this after posting is treated as misread.
+EVENT_DATE_HORIZON = timedelta(days=14)
 # Cappers tailing a play they did not author record it at a maximum 1u stake, win or lose.
 TAIL_RECORD_UNIT_CAP = 1.0
 
@@ -84,15 +86,25 @@ def team_key(value: str | None) -> str:
     return re.sub(r"[^a-z0-9]", "", (value or "").lower())
 
 
+def team_keys(value: str | None) -> set[str]:
+    keys = {team_key(value)}
+    # "SF 49ers" / "LA Clippers": a leading uppercase city code can also stand for the nickname alone.
+    abbreviated = re.fullmatch(r"\s*[A-Z]{2,3}\s+(\S.*)", value or "")
+    if abbreviated:
+        keys.add(team_key(abbreviated.group(1)))
+    return keys - {""}
+
+
 def team_matches(slip_name: str | None, api_name: str | None) -> bool:
-    slip, api = team_key(slip_name), team_key(api_name)
-    if not slip or not api:
-        return False
-    if slip == api:
-        return True
-    # Slips often abbreviate ("Lakers" vs "Los Angeles Lakers"); require a meaningful fragment.
-    shorter, longer = sorted((slip, api), key=len)
-    return len(shorter) >= 4 and shorter in longer
+    for slip in team_keys(slip_name):
+        for api in team_keys(api_name):
+            if slip == api:
+                return True
+            # Slips often abbreviate ("Lakers" vs "Los Angeles Lakers"); require a meaningful fragment.
+            shorter, longer = sorted((slip, api), key=len)
+            if len(shorter) >= 4 and shorter in longer:
+                return True
+    return False
 
 
 def score_value(value) -> float | None:
@@ -486,14 +498,22 @@ class PlayFeaturesService:
         sport = details.get("sport")
         if sport not in GRADABLE_SPORTS or not details.get("home_name") or not details.get("away_name"):
             return None
-        if details.get("event_date"):
-            start = datetime.combine(date.fromisoformat(details["event_date"]), datetime.min.time(), EASTERN)
+        posted = parse_iso_datetime(created_at) if created_at else None
+        if posted is not None and posted.tzinfo is None:
+            posted = posted.replace(tzinfo=timezone.utc)
+        event_day = date.fromisoformat(details["event_date"]) if details.get("event_date") else None
+        if event_day and posted is not None:
+            posted_day = posted.astimezone(EASTERN).date()
+            # Slips rarely print the year, so OCR can return e.g. 2020-12-17 for a game this week.
+            if not posted_day - timedelta(days=1) <= event_day <= posted_day + EVENT_DATE_HORIZON:
+                event_day = None
+        if event_day:
+            start = datetime.combine(event_day, datetime.min.time(), EASTERN)
             end = start + timedelta(days=1)
-        else:
-            posted = parse_iso_datetime(created_at)
-            if posted.tzinfo is None:
-                posted = posted.replace(tzinfo=timezone.utc)
+        elif posted is not None:
             start, end = posted - timedelta(hours=12), posted + timedelta(days=4)
+        else:
+            return None
         cache_key = (sport, start.isoformat(), end.isoformat())
         events = event_cache.get(cache_key) if event_cache is not None else None
         if events is None:
