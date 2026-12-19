@@ -23,6 +23,7 @@ from src.services.capper_tracking_settings_service import capper_tracking_settin
 from src.play_submission import PlaySubmission
 from src.capper_slip_reviews import CapperSlipReviews
 from src.bang_notifications import BangNotifications
+from src.play_channel_cleanup import PlayChannelCleanup
 from src.research_workspace import ResearchWorkspace
 from src.config import CAPPER_CHANNEL_ID, FREE_PLAYS_CHANNEL_ID, LEGACY_OFFICIAL_CHANNEL_ID
 from src.play_settlement import PlaySettlement, build_suggestion_view as build_suggestion_view
@@ -124,6 +125,9 @@ class OfficialBot(commands.Bot):
         await self.add_cog(BangNotifications(
             self, official=official_play_service, get_testing=get_testing_enabled,
             resolve_channel=resolve_channel, staff_alert=send_staff_alert,
+        ))
+        await self.add_cog(PlayChannelCleanup(
+            self, resolve_channel=resolve_channel, staff_alert=send_staff_alert, get_testing=get_testing_enabled,
         ))
         await self.add_cog(PlaySubmission(
             official=official_play_service,

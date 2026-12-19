@@ -349,7 +349,13 @@ class ReviewRecords:
         )
         public_summary = discord.utils.escape_mentions("\n".join(details))
         for channel_id, message_id in targets:
-            channel = await self.resolve_channel(channel_id, "published slip evidence", required=True)
+            try:
+                channel = await self.resolve_channel(channel_id, "published slip evidence", required=True)
+            except RuntimeError as exc:
+                # The daily play forum clear may already have deleted the published thread.
+                if isinstance(exc.__cause__, discord.NotFound):
+                    continue
+                raise
             if channel.guild.id != GUILD_ID:
                 raise RuntimeError("Published evidence is outside the configured guild.")
             try:

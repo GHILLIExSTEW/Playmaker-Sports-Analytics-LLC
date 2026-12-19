@@ -236,6 +236,26 @@ def test_background_win_and_correction_link_saved_official_thread(env, monkeypat
     env.channels[101].send.assert_awaited_once()
 
 
+def test_win_after_daily_clear_deleted_saved_thread_still_sends_bang(env, monkeypatch):
+    env.play["ballot_message_id"] = "456"
+    monkeypatch.setattr(bang_service.supabase_service, "select",
+                        Mock(return_value=SimpleNamespace(data=[{"official_channel_id": "500"}])))
+    channels = env.channels
+
+    async def resolve(channel_id, *args, **kwargs):
+        if channel_id == 500:
+            missing = discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), "Unknown Channel")
+            raise RuntimeError("BANG source=500 is not reachable") from missing
+        return channels[channel_id]
+
+    env.cog.resolve_channel.side_effect = resolve
+    assert asyncio.run(env.cog.send(None, 7))
+    assert "https://discord.com/channels/123/500/500" in env.channels[101].send.await_args.kwargs["embed"].description
+    env.cog.staff_alert.assert_awaited_once()
+    assert "original card is missing" in env.cog.staff_alert.await_args.args[1]
+    assert env.records[101]["state"] == "delivered"
+
+
 def test_unmapped_old_card_uses_original_text_channel_after_forum_switch(env, monkeypatch):
     monkeypatch.setattr(module, "OFFICIAL_CHANNEL_ID", 600)
     monkeypatch.setattr(module, "LEGACY_OFFICIAL_CHANNEL_ID", 111)

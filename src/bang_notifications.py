@@ -288,12 +288,21 @@ class BangNotifications(commands.Cog):
             if source is None:
                 source_id = await self.source_channel_id(play, is_test=self.get_testing())
                 source_url = f"https://discord.com/channels/{guild.id}/{source_id}/{play['message_id']}"
-                source_channel = await self.resolve_channel(source_id, "BANG source", required=True)
-                if source_channel.guild.id != guild.id:
-                    raise RuntimeError("The saved BANG source belongs to another server.")
                 try:
-                    source = await source_channel.fetch_message(int(play["message_id"]))
-                except discord.NotFound:
+                    source_channel = await self.resolve_channel(source_id, "BANG source", required=True)
+                except RuntimeError as exc:
+                    # The daily play forum clear deletes settled threads; a later regrade can still win.
+                    if not isinstance(exc.__cause__, discord.NotFound):
+                        raise
+                    source_channel = None
+                if source_channel is not None:
+                    if source_channel.guild.id != guild.id:
+                        raise RuntimeError("The saved BANG source belongs to another server.")
+                    try:
+                        source = await source_channel.fetch_message(int(play["message_id"]))
+                    except discord.NotFound:
+                        pass
+                if source is None:
                     await self.staff_alert(f"bang_source:{play_id}", f"Play #{play_id}'s original card is missing. BANG will link to its saved message without an image.")
             else:
                 source_url = source.jump_url

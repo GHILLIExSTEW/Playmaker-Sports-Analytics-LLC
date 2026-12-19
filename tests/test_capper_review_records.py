@@ -313,6 +313,38 @@ def test_expiry_removes_bot_owned_published_cards_without_deleting_bet_messages(
     assert "Discord 42" not in published.embeds[0].description
 
 
+@pytest.mark.parametrize("deleted", [True, False])
+def test_expiry_skips_thread_removed_by_daily_clear_but_not_lost_access(monkeypatch, deleted):
+    records, forum, _, _, store = make_records(monkeypatch)
+    record = expired_record(forum)
+    record["play"] = play("win")
+    record["ballot"]["official_channel_id"] = "800"
+    store.deliveries.return_value = [{"channel_id": "1234", "message_id": "5678"}]
+    announcement = SimpleNamespace(id=5678, author=SimpleNamespace(id=1), attachments=[Mock()], embeds=[])
+
+    async def edit(**kwargs):
+        announcement.attachments, announcement.embeds = kwargs["attachments"], [kwargs["embed"]]
+
+    announcement.edit = AsyncMock(side_effect=edit)
+    winning_slips = SimpleNamespace(guild=forum.guild, fetch_message=AsyncMock(return_value=announcement))
+    response = SimpleNamespace(status=404 if deleted else 403, reason="gone")
+    cause = discord.NotFound(response, "Unknown Channel") if deleted else discord.Forbidden(response, "denied")
+
+    async def resolve(channel_id, *args, **kwargs):
+        if channel_id == 800:
+            raise RuntimeError("published slip evidence=800 is not reachable") from cause
+        return winning_slips
+
+    records.resolve_channel = AsyncMock(side_effect=resolve)
+    if deleted:
+        asyncio.run(records.remove_published_evidence(record))
+        announcement.edit.assert_awaited()
+    else:
+        with pytest.raises(RuntimeError, match="not reachable"):
+            asyncio.run(records.remove_published_evidence(record))
+        announcement.edit.assert_not_awaited()
+
+
 @pytest.mark.parametrize("missing", [True, False])
 def test_old_source_deletion_recovery_requires_not_found_not_forbidden(monkeypatch, missing):
     records, forum, _, _, store = make_records(monkeypatch)
