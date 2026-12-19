@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import math
 import uuid
@@ -17,6 +18,7 @@ from src.config import CAPPER_CHANNEL_ID, FREE_PLAYS_CHANNEL_ID, OFFICIAL_ROLE_I
 from src.services.image_play_service import BallotUnreadable, ImagePlayService, VisionBudgetDenied, image_play_service
 from src.services.official_play_service import OfficialPlayService
 from src.services.play_service import MAX_FREE_PLAY_UNITS, PlayService
+from src.services.sportsbook_share import SportsbookShare, extract_shared_play, slip_image, sportsbook_share
 
 logger = logging.getLogger("official_play_bot")
 
@@ -175,14 +177,34 @@ class PlaySubmission(commands.Cog):
             return False
         if free_post:
             self._recent_free_posts.append(message.id)
-        image = next((item for item in message.attachments if (item.content_type or "").startswith("image/")), None)
-        if image is None:
+        images = [item for item in message.attachments if (item.content_type or "").startswith("image/")]
+        try:
+            share = sportsbook_share(message.content) if free_post else None
+        except ValueError as exc:
+            await message.channel.send(f"{exc} Create a new Free Plays post to retry.")
+            return False
+        if not images and not share:
             if free_post:
                 await message.channel.send("Create a new Free Plays post with the slip image attached to the opening message.")
             return False
         try:
-            parsed = await asyncio.to_thread(self.images.extract_play, image.url, text)
-            parsed["image_url"] = image.url
+            if share:
+                units = ImagePlayService.extract_units_from_text(message.channel.name)
+                error = PlayService.validate_free_play_units(units)
+                if error:
+                    await message.channel.send(f"{error} Create a new Free Plays post with the stake in the title (e.g. `1u`).")
+                    return False
+                try:
+                    slip = await slip_image(message, images, share)
+                except ValueError as exc:
+                    await message.channel.send(f"{exc} Create a new Free Plays post to retry.")
+                    return False
+                image_url = "data:image/png;base64," + base64.b64encode(slip).decode("ascii")
+                parsed = await asyncio.to_thread(extract_shared_play, self.images, image_url, share, allow_missing_odds=False)
+                parsed.update(units=units, sportsbook_share=share, shared_slip_image=slip, image_url=None)
+            else:
+                parsed = await asyncio.to_thread(self.images.extract_play, images[0].url, text)
+                parsed["image_url"] = images[0].url
         except Exception as exc:
             logger.exception("automatic_image_extract_failed message=%s", message.id)
             # This channel is public: give the author something actionable, keep provider
@@ -200,9 +222,10 @@ class PlaySubmission(commands.Cog):
             )
             return False
         try:
+            link_notice = f" Members can open the shared {share.book} link." if share else ""
             await message.channel.send(
                 (f"{message.author.mention}, review your Free Play. Confirming deletes this post and all replies, "
-                 "then opens a new post with the generated card.") if free_post else "User Reviewing Bet",
+                 f"then opens a new post with the generated card.{link_notice}") if free_post else "User Reviewing Bet",
                 view=AutoImageView(self, message.author.id, parsed, message.id),
             )
         except discord.HTTPException as exc:
@@ -470,6 +493,9 @@ class ConfirmImageView(discord.ui.View):
                 # Once saved, a failed send needs reconciliation, not another confirmation.
                 self.stop()
                 payload["free_play_thread_id"] = str(interaction.channel_id)
+                if isinstance(self.parsed.get("sportsbook_share"), SportsbookShare):
+                    payload["sportsbook_share"] = self.parsed["sportsbook_share"]
+                    payload["shared_slip_image"] = self.parsed["shared_slip_image"]
             payload["image_url"] = self.parsed.get("image_url")
             repost = None
             if not free_post and self.source_message_id and interaction.channel is not None:

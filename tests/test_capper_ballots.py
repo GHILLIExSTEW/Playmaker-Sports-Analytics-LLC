@@ -10,6 +10,7 @@ pytestmark = pytest.mark.usefixtures("mock_play_cards")
 import src.capper_ballots as module
 from src.capper_ballots import CapperBallots, ballot_counts, ballot_rating
 from src.play_presentation import build_play_card_embed
+from src.services.sportsbook_share import sportsbook_share
 
 
 @pytest.mark.parametrize("size", [3, 4, 5])
@@ -139,23 +140,34 @@ def test_approved_ballot_uses_team_identity_rating_and_vote_units(monkeypatch, y
     cog.staff_alert.assert_not_awaited()
 
 
-def test_official_forum_creates_one_post_with_card_tail_and_saved_thread(forum_files):
+@pytest.mark.parametrize("shared", [False, True])
+def test_official_forum_creates_one_post_with_card_tail_and_saved_thread(forum_files, shared):
     cog = make_cog()
     forum = Mock(spec=discord.ForumChannel, id=100, guild=SimpleNamespace(id=123))
     forum.flags.require_tag = False
     thread = SimpleNamespace(id=800)
     forum.create_thread.return_value = SimpleNamespace(thread=thread, message=SimpleNamespace(id=800, channel=thread))
     cog.resolve_channel.return_value = forum
+    legs = [{"selection": "Wolves +3.5", "odds": 150}]
     cog.official.create_play_record.return_value.update(
-        legs=1, user_name="Private capper", team_name="Wolves vs Suns " * 10,
+        legs=1, user_name="Private capper", team_name="Wolves vs Suns " * 10, leg_records=legs,
     )
+    url = "https://sportsbook.draftkings.com/social/post/12345678-1234-4567-89ab-123456789abc?slipAdd"
     asyncio.run(cog.publish_approved(
-        message(), {"legs": [{"selection": "Wolves ML", "odds": 150}]},
-        {"units": 2, "stars": None, "counts": {}}, slip=b"slip",
+        message(), {"legs": legs}, {"units": 2, "stars": None, "counts": {}},
+        slip=b"slip", share=sportsbook_share(url) if shared else None,
     ))
     forum.create_thread.assert_awaited_once()
     sent = forum.create_thread.await_args.kwargs
-    assert "#7" in sent["name"] and "Wolves vs Suns" in sent["name"]
+    if shared:
+        assert sent["name"] == "Wolves +3.5 (+150)"
+        button = sent["view"].children[1]
+        assert (button.label, button.url, button.style) == ("Open in DraftKings", url, discord.ButtonStyle.link)
+        assert url not in str(sent["embed"].to_dict()) and url not in sent["content"]
+        assert url not in str(cog.official.create_play_record.call_args)
+    else:
+        assert "#7" in sent["name"] and "Wolves vs Suns" in sent["name"]
+        assert len(sent["view"].children) == 1
     assert "Private capper" not in sent["name"] and len(sent["name"]) <= 100
     assert sent["content"] == f"<@&{module.HIGHROLLER_ROLE_ID}>"
     assert sent["allowed_mentions"].to_dict() == {"roles": [module.HIGHROLLER_ROLE_ID], "parse": []}

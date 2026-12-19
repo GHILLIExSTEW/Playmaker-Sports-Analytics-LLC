@@ -26,7 +26,7 @@ from src.services.ballot_vote_service import OBJECTIVE_POLICY_VERSION, approval_
 from src.services.image_play_service import ImagePlayService
 from src.services.official_play_service import OfficialPlayService
 from src.services.play_service import MAX_FREE_PLAY_UNITS, PlayService
-from src.services.photo_service import accepted_photo, sanitize_photo
+from src.services.sportsbook_share import extract_shared_play, slip_image, sportsbook_share
 from src.services.supabase_service import supabase_service
 from src.capper_review_records import ReviewRecords
 from src.services.slip_review_service import (
@@ -44,14 +44,15 @@ TESTING_PAUSE_NOTICE = (
 )
 SUBMISSION_NOTICE = (
     "**How to submit an official pick**\n"
-    f"1. React with {ACKNOWLEDGEMENT_EMOJI} to **this message** before posting. This READ FIRST thread is read-only. "
-    "Unacknowledged posts are deleted. If that happens, follow the bot's DM, react here and post again.\n"
+    f"1. React {ACKNOWLEDGEMENT_EMOJI} here first. This READ FIRST thread is read-only. "
+    "Unacknowledged posts are deleted. React here and repost.\n"
     f"2. Create **one post per slip** in <#{CAPPER_BALLOT_CHANNEL_ID}>. Put your stake in the title "
     "(e.g. 1.5u Lakers ML). Attach one static JPEG, PNG or WebP (max 10 MB); the body may be blank. "
-    "Hide names, account IDs, balances and barcodes first. Approved cards show your slip to members.\n"
+    "Optional: add one sportsbook share link. A full Discord preview also works. "
+    "Members see the slip and can open the link. Hide names, account IDs, balances and barcodes.\n"
     "3. In your post, tap **Confirm play details**, then **Open form** within 3 minutes. "
     "Check every leg, odds and earliest start time. Your title stake (1u-3u, 0.25u steps) is pre-filled. "
-    "Submit and get any required approval before the first event starts.\n\n"
+    "Submit and get required approval before play starts.\n\n"
     f"**Do not submit in <#{OFFICIAL_CHANNEL_ID}>.** The bot creates a thread there for each approved pick. "
     "Discuss the pick there. Tailing is optional and does not count as approval.\n\n"
     "**Official rules**\n"
@@ -1170,7 +1171,7 @@ class CapperSlipReviews(commands.Cog):
                 )
             return
         images = [item for item in message.attachments if (item.content_type or "").startswith("image/")]
-        if not images:
+        if not images and not message.content:
             await self.reject_intake(message, "Attach one readable slip image to the opening post.")
             return
         stake = ImagePlayService.extract_units_from_text(thread.name)
@@ -1218,14 +1219,9 @@ class CapperSlipReviews(commands.Cog):
         try:
             if await asyncio.to_thread(self.store.find, message.id, columns="message_id"):
                 return
-            if len(images) != 1:
-                await self.reject_intake(message, "Submit one slip image per post so responses refer to one exact play.")
-                return
-            image = images[0]
             try:
-                if not accepted_photo(image):
-                    raise ValueError("Upload one static JPEG, PNG, or WebP of at most 10 MB.")
-                sanitized = await asyncio.to_thread(sanitize_photo, await image.read())
+                share = sportsbook_share(message.content) if isinstance(message.channel, discord.Thread) else None
+                sanitized = await slip_image(message, images, share)
                 if len(sanitized) > message.guild.filesize_limit:
                     raise ValueError("The processed slip exceeds this server's upload limit. Upload a smaller image.")
             except ValueError as exc:
@@ -1244,12 +1240,20 @@ class CapperSlipReviews(commands.Cog):
                 "slip_base64": encoded,
                 "image_filename": f"slip-{message.id}.png",
             }
+            if share:
+                review["shared_slip"] = True
             if not await asyncio.to_thread(self.store.register, message.id, review):
                 return
-            parsed = await asyncio.to_thread(
-                self.publisher.images.extract_play, f"data:image/png;base64,{encoded}", message.content,
-                require_readable=True, allow_missing_odds=True,
-            )
+            image_url = f"data:image/png;base64,{encoded}"
+            if share:
+                parsed = await asyncio.to_thread(
+                    extract_shared_play, self.publisher.images, image_url, share, allow_missing_odds=True,
+                )
+            else:
+                parsed = await asyncio.to_thread(
+                    self.publisher.images.extract_play, image_url, message.content,
+                    require_readable=True, allow_missing_odds=True,
+                )
             title_stake = ImagePlayService.extract_units_from_text(review["post_title"])
             if title_stake is not None:
                 parsed["units"] = title_stake
@@ -1261,8 +1265,10 @@ class CapperSlipReviews(commands.Cog):
             )
             try:
                 async with self.lock:
+                    share_notice = f"Members will be able to open your {share.book} link. " if share else ""
                     prompt = await message.channel.send(
                         f"<@{message.author.id}>, confirm [your slip]({message.jump_url}), your stake and event start.\n"
+                        f"{share_notice}"
                         "OpenAI reads this slip for inference, not model training by this bot. "
                         "Crop names, account IDs, balances and barcodes before submitting. Private review evidence "
                         "expires 365 days after review and bet resolution; bet/result summaries remain. "
@@ -1507,6 +1513,7 @@ class CapperSlipReviews(commands.Cog):
         payload = await self.publisher.publish_approved(
             source, row["review"]["parsed"], decision,
             slip=base64.b64decode(row["review"]["slip_base64"], validate=True),
+            share=sportsbook_share(row["review"]["source_text"]) if row["review"].get("shared_slip") else None,
         )
         try:
             await self.request_insight(int(payload["play_id"]))
@@ -1769,6 +1776,8 @@ class CapperSlipReviews(commands.Cog):
             raise ValueError(payload["error"])
         if not payload.get("play_id"):
             raise RuntimeError("The capper Free Play record was not created.")
+        if review.get("shared_slip"):
+            payload["sportsbook_share"] = sportsbook_share(review["source_text"])
         message = await self.publish_free_play(
             guild, author, payload, base64.b64decode(review["slip_base64"], validate=True),
         )

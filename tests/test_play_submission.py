@@ -1,12 +1,15 @@
 import asyncio
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import discord
 import pytest
+from PIL import Image
 
 import src.bot as bot_module
 import src.play_submission as module
+import src.services.sportsbook_share as shares
 from src.play_submission import (
     AutoImageView, AutoUnitsModal, ConfirmImageView, EditImageBetModal, LegModal, PlayModal, PlaySubmission,
 )
@@ -302,6 +305,48 @@ def test_free_forum_confirmation_credits_capper_and_uses_replacement_link(monkey
     thread.fetch_message.assert_not_awaited()
     source.delete.assert_not_awaited()
     interaction.message.delete.assert_not_awaited()
+    cog.staff_alert.assert_not_awaited()
+
+
+def test_shared_free_play_waits_for_matching_preview_and_keeps_it_through_confirmation(monkeypatch):
+    monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 303)
+    cog = submission()
+    source = message()
+    url = "https://sportsbook.fanduel.com/addToBetslip?shareCode=abc123"
+    proxy = "https://media.discordapp.net/external/preview/slip.png"
+    source.content, source.attachments = f"Check out my bet! {url}", []
+    source.embeds = [discord.Embed(url="https://example.org/unrelated")]
+    source.channel = Mock(spec=discord.Thread, id=source.id, parent_id=303)
+    source.channel.name = "0.75u"
+    source.channel.fetch_message.return_value = SimpleNamespace(
+        content=source.content, attachments=[], embeds=[discord.Embed.from_dict({
+            "url": url, "image": {"url": "https://example.org/image", "proxy_url": proxy},
+        })],
+    )
+    raw = BytesIO()
+    Image.new("RGB", (20, 20)).save(raw, format="PNG")
+    download = Mock(return_value=raw.getvalue())
+    monkeypatch.setattr(shares, "download_artwork", download)
+    cog.images.extract_play.return_value = parsed()
+    cog.publish_play.return_value.channel = SimpleNamespace(id=101)
+    interaction = request()
+    interaction.channel, interaction.channel_id = source.channel, source.id
+
+    async def check():
+        await cog.handle_message(source)
+        view = source.channel.send.await_args.kwargs["view"]
+        await view.review_image.callback(interaction)
+        cog.official.create_play_record.assert_not_called()
+        await interaction.response.edit_message.await_args.kwargs["view"].confirm.callback(interaction)
+
+    asyncio.run(check())
+    download.assert_called_once_with(proxy)
+    assert cog.images.extract_play.call_args.args[0].startswith("data:image/png;base64,")
+    assert url not in cog.images.extract_play.call_args.args[1]
+    assert cog.official.create_play_record.call_args.kwargs["units"] == 0.75
+    published = cog.publish_play.await_args.args[1]
+    assert published["sportsbook_share"].url == url
+    assert published["shared_slip_image"].startswith(b"\x89PNG")
     cog.staff_alert.assert_not_awaited()
 
 

@@ -17,6 +17,7 @@ from src.play_presentation import build_engagement_view, build_play_embed, rende
 from src.services.image_play_service import BallotUnreadable, ImagePlayService, image_play_service
 from src.services.official_play_service import OfficialPlayService
 from src.services.play_service import PlayService
+from src.services.sportsbook_share import SportsbookShare
 from src.services.supabase_service import supabase_service
 
 logger = logging.getLogger("official_play_bot")
@@ -260,6 +261,7 @@ class CapperBallots(commands.Cog):
 
     async def publish_approved(
         self, message: discord.Message, parsed: dict, decision: dict, *, slip: bytes | None,
+        share: SportsbookShare | None = None,
     ) -> dict:
         """Publish only after the caller has durably claimed the final decision."""
         legs, units, stars = parsed["legs"], decision["units"], decision["stars"]
@@ -295,6 +297,8 @@ class CapperBallots(commands.Cog):
         )
         if payload.get("error"):
             raise ValueError(payload["error"])
+        if share:
+            payload["sportsbook_share"] = share
         await asyncio.to_thread(
             self.store.finish, message.id, "processing", play_id=payload["play_id"], votes=decision["counts"],
         )
@@ -316,7 +320,7 @@ class CapperBallots(commands.Cog):
                 allowed_mentions=discord.AllowedMentions(
                     everyone=False, users=False, roles=[discord.Object(id=HIGHROLLER_ROLE_ID)], replied_user=False,
                 ),
-                embed=embed, view=build_engagement_view(int(payload["play_id"]), 0), files=files,
+                embed=embed, view=build_engagement_view(int(payload["play_id"]), 0, share=share), files=files,
             )
         await asyncio.to_thread(self.official.attach_message_id, payload["play_id"], published.id)
         await asyncio.to_thread(

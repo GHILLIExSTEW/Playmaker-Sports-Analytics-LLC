@@ -19,6 +19,7 @@ from src.play_settlement import SETTLEABLE_STATUSES
 from src.services.official_play_service import OfficialPlayService
 from src.services.play_features_service import PlayFeaturesService
 from src.services.play_service import PlayService
+from src.services.sportsbook_share import SportsbookShare
 from src.services.play_card_service import (
     CARD_PREFIX, FORUM_PREVIEW_SIZE, MATCHUP_PREFIX, download_artwork, play_card_service,
 )
@@ -120,11 +121,20 @@ def build_play_card_embed(message: discord.Message, play: dict) -> discord.Embed
     return embed
 
 
-def build_engagement_view(play_id: int, tails: int) -> discord.ui.View:
+def build_engagement_view(play_id: int, tails: int, *, share: SportsbookShare | None = None) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
     view.add_item(discord.ui.Button(label=f"Tail ({tails})", emoji="🎯", style=discord.ButtonStyle.success, custom_id=f"pm:tail:{play_id}"))
+    if share:
+        view.add_item(discord.ui.Button(label=f"Open in {share.book}", style=discord.ButtonStyle.link, url=share.url))
     view.stop()
     return view
+
+
+def shared_slip_title(payload: dict) -> str:
+    legs = payload["leg_records"]
+    line = " ".join(legs[0]["selection"].split()) if len(legs) == 1 else f"{len(legs)}-Leg Parlay"
+    odds = f" ({int(payload['odds']):+d})"
+    return line[:100 - len(odds)] + odds
 
 
 async def send_play_card(channel, payload: dict, *, files: list[discord.File] | None = None, **kwargs) -> discord.Message:
@@ -137,7 +147,9 @@ async def send_play_card(channel, payload: dict, *, files: list[discord.File] | 
         if channel.flags.require_tag:
             name = "Free Plays" if channel.id == FREE_PLAYS_CHANNEL_ID else "Official Picks"
             raise RuntimeError(f"Disable required tags in the {name} forum before publishing.")
-        title = OfficialPlayService.open_play_label({**payload, "id": payload["play_id"], "user_name": None})
+        title = shared_slip_title(payload) if payload.get("sportsbook_share") else OfficialPlayService.open_play_label(
+            {**payload, "id": payload["play_id"], "user_name": None},
+        )
         post = await channel.create_thread(name=title, **kwargs)
         return post.message
     return await channel.send(**kwargs)
@@ -221,7 +233,7 @@ class PlayPresentation(commands.Cog):
         if author is None:
             raise RuntimeError("Bot identity is unavailable.")
         if payload.get("tracking_scope") == "capper":
-            slip = await asyncio.to_thread(download_artwork, payload["image_url"]) if payload.get("image_url") else None
+            slip = payload.get("shared_slip_image")
             return await self.publish_capper_card(channel, interaction.guild, author, payload, slip=slip)
 
         embed = build_play_embed(payload)
@@ -284,7 +296,7 @@ class PlayPresentation(commands.Cog):
             if forum:
                 return await send_play_card(
                     channel, payload, **capper_play_mentions(free_play=True), embed=embed, files=files,
-                    view=build_engagement_view(int(payload["play_id"]), 0),
+                    view=build_engagement_view(int(payload["play_id"]), 0, share=payload.get("sportsbook_share")),
                 )
             embed.remove_author()
             hook = await self.capper_webhook(channel)
@@ -310,7 +322,9 @@ class PlayPresentation(commands.Cog):
         if not (permissions.manage_threads and permissions.manage_webhooks and permissions.send_messages
                 and permissions.attach_files and permissions.embed_links):
             raise RuntimeError("Check Manage Threads, Manage Webhooks, Send Messages, Attach Files and Embed Links in Free Plays.")
-        title, tags = thread.name, thread.applied_tags
+        share = play.get("sportsbook_share")
+        title = shared_slip_title(play) if share else thread.name
+        tags = thread.applied_tags
         if forum.flags.require_tag and not tags:
             raise ValueError("Free Plays requires a tag on the new post.")
         username, avatar_url = author.display_name, author.display_avatar.url
@@ -333,7 +347,7 @@ class PlayPresentation(commands.Cog):
         async with rendered_play_files(
             play, thread.guild, embed, forum=True, legs=legs, slip=slip, source=starter,
         ) as files:
-            view = build_engagement_view(play_id, tails)
+            view = build_engagement_view(play_id, tails, share=share)
             if old:
                 current = await thread.fetch_message(old.id)
                 if current.edited_at != old.edited_at or current.reactions != old.reactions:

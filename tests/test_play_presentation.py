@@ -10,6 +10,7 @@ pytestmark = pytest.mark.usefixtures("mock_play_cards")
 import src.bot as bot_module
 import src.play_presentation as module
 from src.play_presentation import PlayPresentation, build_engagement_view
+from src.services.sportsbook_share import sportsbook_share
 
 
 def cog():
@@ -71,15 +72,20 @@ def test_tail_count_update_keeps_other_buttons_and_does_not_store_view():
     presentation.official._fetch_play.return_value = {"status": "open"}
     presentation.features.toggle_tail.return_value = (True, 4)
     request = click()
+    url = "https://sportsbook.fanduel.com/addToBetslip?shareCode=abc123"
     request.message = SimpleNamespace(components=[discord.components.ActionRow({
         "type": 1, "components": [
             {"type": 2, "style": 3, "label": "Tail (0)", "custom_id": "pm:tail:7"},
             {"type": 2, "style": 2, "label": "Details", "custom_id": "details:7"},
+            {"type": 2, "style": 5, "label": "Open in FanDuel", "url": url},
         ],
     })])
     asyncio.run(presentation.handle_tail_click(request, 7))
     view = request.edit_original_response.call_args.kwargs["view"]
-    assert [(item.custom_id, item.label) for item in view.children] == [("pm:tail:7", "Tail (4)"), ("details:7", "Details")]
+    assert [(item.custom_id, item.label) for item in view.children] == [
+        ("pm:tail:7", "Tail (4)"), ("details:7", "Details"), (None, "Open in FanDuel"),
+    ]
+    assert view.children[2].url == url
     assert view.is_finished()
 
 
@@ -284,10 +290,15 @@ def existing_free_play(forum_files):
     return presentation, thread, starter, old, card
 
 
-def test_direct_free_play_prepares_images_then_deletes_and_creates_new_webhook_thread(existing_free_play):
+@pytest.mark.parametrize("shared", [False, True])
+def test_direct_free_play_prepares_images_then_deletes_and_creates_new_webhook_thread(existing_free_play, shared):
     presentation, thread, starter, old, card = existing_free_play
     data = presentation.official.get_play_for_message.return_value
     data.update(message_id=None, leg_records=[{"selection": "Home ML"}])
+    url = "https://sportsbook.fanduel.com/addToBetslip?shareCode=abc123"
+    if shared:
+        data.update(sportsbook_share=sportsbook_share(url), shared_slip_image=b"original slip", legs=2)
+        data["leg_records"].append({"selection": "Wolves +3.5"})
     presentation.resolve_channel.return_value = thread
     hook = presentation.capper_webhook.return_value
     events = []
@@ -308,7 +319,14 @@ def test_direct_free_play_prepares_images_then_deletes_and_creates_new_webhook_t
     result = asyncio.run(presentation.publish_play_message(request, data, ("FREE_PLAYS_CHANNEL_ID", thread.id)))
     assert result is card and events == ["delete", "post", "track"]
     sent = hook.send.await_args.kwargs
-    assert sent["thread_name"] == thread.name and sent["applied_tags"] == thread.applied_tags
+    assert sent["applied_tags"] == thread.applied_tags
+    if shared:
+        assert sent["thread_name"] == "2-Leg Parlay (+150)"
+        assert module.play_card_service.forum_files.await_args.kwargs["slip"] == b"original slip"
+        assert sent["view"].children[1].url == url and sent["view"].children[1].label == "Open in FanDuel"
+        assert url not in sent["content"] and url not in str(sent["embed"].to_dict())
+    else:
+        assert sent["thread_name"] == thread.name and len(sent["view"].children) == 1
     assert "thread" not in sent and sent["wait"]
     assert sent["username"] == "Ace" and sent["avatar_url"] == starter.author.display_avatar.url
     assert sent["allowed_mentions"].to_dict()["roles"] == [module.ROOKIE_ROLE_ID, module.FREE_PLAY_ROLE_ID]

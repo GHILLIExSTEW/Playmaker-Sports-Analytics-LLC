@@ -92,6 +92,8 @@ def make_cog(monkeypatch):
 def test_free_forum_opt_in_completes_with_claimed_parent_not_new_thread(monkeypatch):
     cog, channel, _ = make_cog(monkeypatch)
     row = saved_row()
+    link = "https://sportsbook.fanduel.com/addToBetslip?shareCode=abc123"
+    row["review"].update(shared_slip=True, source_text=link)
     row.update(policy_version="slip-v3", state="rejected", decision={"outcome": "rejected"})
     cog.store.get.return_value = row
     cog.store.complete_personal_free_play.return_value = True
@@ -101,6 +103,7 @@ def test_free_forum_opt_in_completes_with_claimed_parent_not_new_thread(monkeypa
                               user=SimpleNamespace(id=42))
     asyncio.run(cog.submit_v3_free_play(request, 500, "1"))
     cog.store.complete_personal_free_play.assert_called_once_with(500, 300, 1000, 7)
+    assert cog.publish_free_play.await_args.args[2]["sportsbook_share"].url == link
 
 
 @pytest.mark.parametrize("size", range(2, 9))
@@ -1404,6 +1407,30 @@ def slip_source(channel):
         created_at=datetime.now(timezone.utc), guild=SimpleNamespace(filesize_limit=10 * 1024 * 1024),
     )
     return source, image
+
+
+def test_shared_ballot_keeps_title_units_and_uses_saved_link_at_publication(monkeypatch):
+    cog, _, prompt = make_cog(monkeypatch)
+    channel = review_thread()
+    channel.name, channel.send = "1.25u", AsyncMock(return_value=prompt)
+    source, image = slip_source(channel)
+    url = "https://sportsbook.draftkings.com/social/post/12345678-1234-4567-89ab-123456789abc?slipAdd"
+    source.content = f"3u\n{url}"
+    cog.publisher.images.extract_play.return_value = {"units": 3, "legs": [{"selection": "Wolves ML", "odds": 100}]}
+    asyncio.run(cog.intake(source, [image]))
+
+    review = cog.store.update_review.call_args_list[0].kwargs["review"]
+    assert review["parsed"]["units"] == 1.25
+    assert url not in cog.publisher.images.extract_play.call_args.args[1]
+    assert cog.publisher.images.extract_play.call_args.kwargs["require_readable"]
+    cog.publisher.publish_approved.assert_not_awaited()
+    row = {**saved_row(), "review": review, "policy_version": "slip-v3"}
+    cog.store.get.return_value = row
+    cog.store.finalize_v3.return_value = {"outcome": "processing", "units": 1.25}
+    channel.fetch_message.side_effect = [prompt, source]
+    asyncio.run(cog.evaluate_v3(channel, row))
+    sent = cog.publisher.publish_approved.await_args
+    assert sent.kwargs["share"].url == url and sent.kwargs["slip"] == base64.b64decode(review["slip_base64"])
 
 
 @pytest.mark.parametrize(("title", "shown", "prefill"), [

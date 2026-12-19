@@ -1,0 +1,82 @@
+from contextlib import nullcontext
+from unittest.mock import Mock
+
+import httpx
+import pytest
+
+import src.services.sportsbook_share as module
+from src.services.image_play_service import BallotUnreadable
+from src.services.sportsbook_share import extract_shared_play, sportsbook_share
+
+DK = "https://sportsbook.draftkings.com/social/post/12345678-1234-4567-89ab-123456789abc?slipAdd"
+
+
+@pytest.mark.parametrize(("book", "url"), [
+    ("DraftKings", DK),
+    ("FanDuel", "https://account.sportsbook.fanduel.com/sportsbook/addToBetslip?marketId[0]=42.1&selectionId[0]=12"),
+    ("BetMGM", "https://sports.nj.betmgm.com/en/sports?options=123-456-789"),
+])
+def test_share_keeps_the_original_deep_link(book, url):
+    share = sportsbook_share(f"Check out my bet!\n<{url}>")
+    assert share is not None and (share.book, share.url) == (book, url)
+
+
+@pytest.mark.parametrize("text", [
+    DK.replace("https:", "http:"),
+    DK.replace(".com/", ".com.example.org/"),
+    DK.replace(".com/", ".com@example.org/"),
+    "https://sportsbook.draftkings.com/login",
+    f"{DK}\n{DK}2",
+    DK + "x" * 512,
+])
+def test_invalid_or_ambiguous_links_never_become_buttons(text):
+    with pytest.raises(ValueError):
+        sportsbook_share(text)
+
+
+def test_partial_ticket_checks_public_page_without_sending_link_or_scripts_to_vision(monkeypatch):
+    page = httpx.Response(200, headers={"Content-Type": "text/html"}, text=(
+        '<meta property="og:description" content="Wolves +3.5 &amp; Suns ML">'
+        '<script>irrelevant()</script><p>2 picks</p>'
+    ))
+    fetch = Mock(return_value=nullcontext(page))
+    monkeypatch.setattr(module.httpx, "stream", fetch)
+    reader = Mock()
+    legs = [{"selection": "Wolves +3.5", "odds": -110}, {"selection": "Suns ML", "odds": +120}]
+    reader.extract_play.side_effect = [
+        {"stated_leg_count": 2, "legs": legs[:1]},
+        {"stated_leg_count": 2, "legs": legs},
+    ]
+    share = sportsbook_share(DK)
+    assert share
+    assert extract_shared_play(reader, "image", share, allow_missing_odds=True)["legs"] == legs
+    fetch.assert_called_once_with("GET", DK, follow_redirects=False, timeout=5)
+    retry = reader.extract_play.call_args
+    assert "Wolves +3.5 & Suns ML" in retry.args[1] and "2 picks" in retry.args[1]
+    assert "irrelevant()" not in retry.args[1] and DK not in retry.args[1]
+    assert retry.kwargs["require_readable"] is True
+
+
+def test_private_page_requires_a_full_slip_instead_of_following_redirects(monkeypatch):
+    page = httpx.Response(302, headers={"Location": "https://example.org/login"})
+    fetch = Mock(return_value=nullcontext(page))
+    monkeypatch.setattr(module.httpx, "stream", fetch)
+    reader = Mock()
+    reader.extract_play.side_effect = BallotUnreadable("Summary only")
+    share = sportsbook_share(DK)
+    assert share
+    with pytest.raises(BallotUnreadable, match="full slip"):
+        extract_shared_play(reader, "image", share, allow_missing_odds=False)
+    fetch.assert_called_once_with("GET", DK, follow_redirects=False, timeout=5)
+    reader.extract_play.assert_called_once()
+
+
+def test_page_cannot_turn_a_cropped_four_pick_summary_into_a_single(monkeypatch):
+    monkeypatch.setattr(module, "_public_slip_text", Mock(return_value="Wolves ML +130"))
+    reader = Mock()
+    leg = {"selection": "Wolves ML", "odds": 130}
+    reader.extract_play.side_effect = [{"stated_leg_count": 4, "legs": [leg]}, {"legs": [leg]}]
+    share = sportsbook_share(DK)
+    assert share
+    with pytest.raises(BallotUnreadable, match="full slip"):
+        extract_shared_play(reader, "image", share, allow_missing_odds=True)
