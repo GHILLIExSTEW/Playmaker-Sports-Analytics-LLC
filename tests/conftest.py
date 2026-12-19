@@ -8,6 +8,7 @@ import pytest
 os.environ["PLAYMAKER_DISABLE_DOTENV"] = "1"
 for _name in (
     "DISCORD_TOKEN", "SUPABASE_URL", "SUPABASE_KEY", "OPENAI_API_KEY", "API_SPORTS_KEY", "UNABATED_API_KEY",
+    "UNABATED_API_KEY_2",
     "OPEN_METEO_API_KEY", "WHOP_API_KEY", "WHOP_ACCOUNT_ID", "CLIENT_SECRET", "SPORTS_DATA_API_KEY",
 ):
     os.environ.pop(_name, None)

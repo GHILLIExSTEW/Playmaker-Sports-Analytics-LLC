@@ -1,4 +1,4 @@
-import asyncio
+﻿import asyncio
 import json
 from unittest.mock import AsyncMock
 
@@ -131,3 +131,66 @@ def test_generation_errors_never_resubmit_or_publish_links(monkeypatch, failure)
     with pytest.raises((httpx.HTTPStatusError, ValueError)):
         asyncio.run(unabated.find_sportsbooks("test-only", [TOTAL], START))
     assert [req.method for req in requests] == ["POST", "GET"]
+
+
+_REAL_CLIENT = httpx.AsyncClient
+
+
+def two_keys(monkeypatch, behavior):
+    calls, sleeps = [], []
+    real_client = _REAL_CLIENT
+
+    def respond(request):
+        key = request.headers["X-Api-Key"]
+        calls.append((key, request.method))
+        outcome = behavior(key, request)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(unabated.httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(respond), **kw))
+    monkeypatch.setattr(unabated.asyncio, "sleep", AsyncMock(side_effect=lambda seconds: sleeps.append(seconds)))
+    monkeypatch.setattr(unabated, "_next_call", {})
+    return calls, sleeps
+
+
+def test_timeout_on_first_key_falls_back_to_second_key(monkeypatch):
+    def behavior(key, request):
+        if key == "first":
+            return httpx.ReadTimeout("slow", request=request)
+        if request.method == "POST":
+            return httpx.Response(200, json={"status": "pending", "requestId": REQUEST})
+        return httpx.Response(200, json={
+            "requestId": REQUEST, "status": "Complete", "shareUrl": SHARE, "betSlips": [slip("FanDuel", BET)],
+        })
+
+    calls, _ = two_keys(monkeypatch, behavior)
+    options = asyncio.run(unabated.find_sportsbooks(["first", "second"], [TOTAL], START))
+    assert options == [unabated.BookOption("Choose sportsbook", SHARE)]
+    assert calls == [("first", "POST"), ("second", "POST"), ("second", "GET")]
+
+
+def test_non_timeout_failures_do_not_use_second_key_and_last_timeout_is_raised(monkeypatch):
+    calls, _ = two_keys(monkeypatch, lambda key, request: httpx.Response(403))
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(unabated.find_sportsbooks(["first", "second"], [TOTAL], START))
+    assert calls == [("first", "POST")]
+
+    calls, _ = two_keys(monkeypatch, lambda key, request: httpx.ReadTimeout("slow", request=request))
+    with pytest.raises(httpx.ReadTimeout):
+        asyncio.run(unabated.find_sportsbooks(["first", "second"], [TOTAL], START))
+    assert calls == [("first", "POST"), ("second", "POST")]
+
+
+def test_each_key_waits_five_seconds_between_calls_and_rested_key_goes_first(monkeypatch):
+    def behavior(key, request):
+        if request.method == "POST":
+            return httpx.Response(200, json={"status": "pending", "requestId": REQUEST})
+        return httpx.Response(200, json={"requestId": REQUEST, "status": "Complete", "betSlips": []})
+
+    calls, sleeps = two_keys(monkeypatch, behavior)
+    asyncio.run(unabated.find_sportsbooks(["first", "second"], [TOTAL], START))
+    assert calls[0][0] == "first" and sleeps and 4 < sleeps[0] <= 5
+    # first was just used, so the next lookup starts on the key that has rested.
+    asyncio.run(unabated.find_sportsbooks(["first", "second"], [TOTAL], START))
+    assert calls[2][0] == "second"

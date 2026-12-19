@@ -12,7 +12,7 @@ from postgrest.exceptions import APIError
 
 from src.config import (
     FREE_PLAY_ROLE_ID, FREE_PLAYS_CHANNEL_ID, HIGHROLLER_ROLE_ID, LOSS_REACTION, OFFICIAL_CHANNEL_ID,
-    PARTIAL_REACTION, ROOKIE_ROLE_ID, UNABATED_API_KEY, VOID_REACTION, WIN_REACTION,
+    PARTIAL_REACTION, ROOKIE_ROLE_ID, UNABATED_API_KEY, UNABATED_API_KEY_2, VOID_REACTION, WIN_REACTION,
 )
 from src.play_channels import find_free_play_reply, find_play_message, prepare_play_edit
 from src.play_settlement import SETTLEABLE_STATUSES
@@ -28,6 +28,9 @@ from src.services.play_card_service import (
 logger = logging.getLogger("official_play_bot")
 BOOK_FOOTER = "Gambly partner links"
 
+
+def unabated_keys() -> tuple[str, ...]:
+    return tuple(key for key in (UNABATED_API_KEY, UNABATED_API_KEY_2) if key)
 
 def build_play_embed(payload: dict) -> discord.Embed:
     embed = discord.Embed(title=f"Play #{payload['play_id']} • Open", description=payload["summary"], color=discord.Color.blurple())
@@ -135,7 +138,7 @@ def build_engagement_view(play_id: int, tails: int, *, share: SportsbookShare | 
 def request_sportsbooks(
     bot: commands.Bot, card: discord.Message, play: dict, starts_at: str | None = None,
 ) -> None:
-    if not UNABATED_API_KEY or play.get("sportsbook_share") or not play.get("leg_records"):
+    if not unabated_keys() or play.get("sportsbook_share") or not play.get("leg_records"):
         return
     if len(play["leg_records"]) != play.get("legs") or any(leg.get("odds") is None for leg in play["leg_records"]):
         return
@@ -238,7 +241,7 @@ class PlayPresentation(commands.Cog):
     async def on_sportsbook_lookup(
         self, card: discord.Message, play_id: int, legs: list[dict], starts_at: str | None,
     ) -> None:
-        if not UNABATED_API_KEY or self.get_testing():
+        if not unabated_keys() or self.get_testing():
             return
         try:
             # For undated screenshots use only a unique match from the existing schedule cache.
@@ -254,7 +257,7 @@ class PlayPresentation(commands.Cog):
                         if match:
                             event, _ = match
                             leg["event_start"] = event["start_at"]
-            options = await find_sportsbooks(UNABATED_API_KEY, legs, starts_at)
+            options = await find_sportsbooks(unabated_keys(), legs, starts_at)
             if not options:
                 logger.info("sportsbook_no_verified_match play=%s", play_id)
                 return

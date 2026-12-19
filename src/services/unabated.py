@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import re
+import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
@@ -15,7 +18,12 @@ from src.datetime_utils import parse_iso_datetime
 from src.services.play_features_service import EASTERN, team_key, team_matches
 from src.services.sportsbook_share import sportsbook_share
 
+logger = logging.getLogger(__name__)
+
 BASE_URL = "https://data.unabated.com/api/v1/bet/"
+# Each key must wait this long between calls; the next permitted time is tracked per key.
+MIN_CALL_INTERVAL = 5.0
+_next_call: dict[str, float] = {}
 GAMBLY = {"gambly.com", "www.gambly.com"}
 LEAGUES = {
     "nfl": "NFL", "ncaa": "NCAAF", "basketball": "NBA", "baseball": "MLB", "hockey": "NHL",
@@ -190,7 +198,17 @@ def _options(result: dict, picks: list[dict]) -> list[BookOption]:
     return list(options.values())
 
 
-async def _generate(client: httpx.AsyncClient, text: str) -> dict:
+async def _throttle(api_key: str) -> None:
+    # Reserve the slot synchronously so concurrent lookups queue behind each other per key.
+    now = time.monotonic()
+    slot = max(now, _next_call.get(api_key, 0.0))
+    _next_call[api_key] = slot + MIN_CALL_INTERVAL
+    if slot > now:
+        await asyncio.sleep(slot - now)
+
+
+async def _generate(client: httpx.AsyncClient, api_key: str, text: str) -> dict:
+    await _throttle(api_key)
     response = await client.post("generate", json={
         "type": "text", "generateMobileLinks": True, "content": {"text": text},
     })
@@ -199,6 +217,7 @@ async def _generate(client: httpx.AsyncClient, text: str) -> dict:
         raise ValueError("Unabated did not accept the bet slip.")
     request_id = UUID(str(submitted.get("requestId")))
     while True:
+        await _throttle(api_key)
         response = await client.get(f"status/{request_id}")
         result = response.raise_for_status().json()
         if not isinstance(result, dict) or UUID(str(result.get("requestId"))) != request_id:
@@ -208,10 +227,17 @@ async def _generate(client: httpx.AsyncClient, text: str) -> dict:
             return result
         if status != "processing":
             raise ValueError("Unabated could not generate the bet slip.")
-        await asyncio.sleep(2)
 
 
-async def find_sportsbooks(api_key: str, legs: list[dict], starts_at: str | None) -> list[BookOption]:
+def _retry_with_next_key(exc: Exception) -> bool:
+    return isinstance(exc, (httpx.TimeoutException, asyncio.TimeoutError)) or (
+        isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429
+    )
+
+
+async def find_sportsbooks(
+    api_keys: str | Sequence[str], legs: list[dict], starts_at: str | None,
+) -> list[BookOption]:
     picks = []
     for leg in legs:
         pick = _pick(leg, starts_at if len(legs) == 1 and starts_at else leg.get("event_start"))
@@ -221,8 +247,18 @@ async def find_sportsbooks(api_key: str, legs: list[dict], starts_at: str | None
     if not picks:
         return []
     text = ("Parlay:\n" if len(picks) > 1 else "") + "\n".join(pick["text"] for pick in picks)
-    async with httpx.AsyncClient(
-        base_url=BASE_URL, headers={"X-Api-Key": api_key}, follow_redirects=False, timeout=8,
-    ) as client:
-        result = await asyncio.wait_for(_generate(client, text), timeout=45)
-    return _options(result, picks)
+    keys = [api_keys] if isinstance(api_keys, str) else list(dict.fromkeys(api_keys))
+    # Prefer the key that has rested longest; a timed-out or rate-limited key hands over to the next.
+    keys.sort(key=lambda key: _next_call.get(key, 0.0))
+    for index, api_key in enumerate(keys):
+        try:
+            async with httpx.AsyncClient(
+                base_url=BASE_URL, headers={"X-Api-Key": api_key}, follow_redirects=False, timeout=8,
+            ) as client:
+                result = await asyncio.wait_for(_generate(client, api_key, text), timeout=45)
+            return _options(result, picks)
+        except (httpx.HTTPError, asyncio.TimeoutError) as exc:
+            if index == len(keys) - 1 or not _retry_with_next_key(exc):
+                raise
+            logger.warning("unabated_key_failover attempt=%s reason=%s", index + 1, type(exc).__name__)
+    return []

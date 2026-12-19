@@ -47,6 +47,8 @@ LIVE_STATS_MOD_ROLE_IDS = {1328120848992960543, 1347741218158678097, 13281497607
 API_SPORTS_BASE_URL = get_str("API_SPORTS_BASE_URL", "https://v1.american-football.api-sports.io")
 OPENAI_API_KEY = get_str("OPENAI_API_KEY")
 UNABATED_API_KEY = get_str("UNABATED_API_KEY")
+# Optional second key: used when the first times out or is rate limited.
+UNABATED_API_KEY_2 = get_str("UNABATED_API_KEY_2")
 OPENAI_VISION_MODEL = get_str("OPENAI_VISION_MODEL", "gpt-5.4-mini")
 OPENAI_VISION_MODELS_RAW = get_str("OPENAI_VISION_MODELS", "")
 # Shared UTC-day ceiling on paid OpenAI slip reads (every attempt counts). 0 disables the cap.
