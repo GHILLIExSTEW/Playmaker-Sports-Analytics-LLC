@@ -36,8 +36,8 @@ from src.services.slip_review_service import (
 
 logger = logging.getLogger("official_play_bot")
 TAIL = "\N{THUMBS UP SIGN}"
-ACKNOWLEDGEMENT_THREAD_ID = 1565183972244201622
 ACKNOWLEDGEMENT_EMOJI = "\N{HANDSHAKE}"
+NOTICE_TITLE = "READ FIRST - Slip privacy and submission rules"
 TESTING_PAUSE_NOTICE = (
     "Slip intake is paused while testing mode is on. The bot will recheck this post automatically "
     "when testing ends. You do not need to repost."
@@ -351,6 +351,7 @@ class CapperSlipReviews(commands.Cog):
         self.scan_lock = asyncio.Lock()
         self.processing_slots = asyncio.Semaphore(4)
         self.checked_forum = CheckedForum(resolve_channel, CAPPER_BALLOT_CHANNEL_ID, "CAPPER_BALLOT_CHANNEL_ID", records=False)
+        self.notice_thread_id: int | None = None
         self.submission_notice_ready = False
 
     def review_lock(self, message_id: int) -> asyncio.Lock:
@@ -517,8 +518,9 @@ class CapperSlipReviews(commands.Cog):
         if any(line.startswith("FAIL") for line in report):
             await self.publisher.staff_alert("bot_health", "\n".join(report)[:1800])
         try:
-            await self.ensure_submission_notice()
-            self.submission_notice_ready = True
+            async with self.scan_lock:
+                await self.ensure_submission_notice()
+                self.submission_notice_ready = True
         except Exception as exc:
             self.submission_notice_ready = False
             logger.exception("capper_submission_notice_failed")
@@ -541,47 +543,75 @@ class CapperSlipReviews(commands.Cog):
             self.refresh_records.start()
         if not self.intake_worker.is_running():
             self.intake_worker.start()
+
+    async def saved_submission_notice(
+        self, forum: discord.ForumChannel, thread_id: int,
+    ) -> tuple[discord.Thread, discord.Message] | None:
+        try:
+            thread = await self.publisher.resolve_channel(thread_id, "submission notice", required=True)
+            if (not isinstance(thread, discord.Thread) or thread.id != thread_id
+                    or thread.parent_id != forum.id or thread.guild.id != GUILD_ID):
+                raise RuntimeError("Saved submission notice is outside the configured forum.")
+            message = await thread.fetch_message(thread.id)
+        except (RuntimeError, discord.HTTPException) as exc:
+            # resolve_channel wraps Discord errors; a cached thread can also fail on fetch_message.
+            cause = exc.__cause__ if isinstance(exc, RuntimeError) else exc
+            if isinstance(cause, discord.NotFound) and cause.code == 10003:
+                return None
+            if isinstance(cause, discord.Forbidden):
+                raise RuntimeError(f"Discord denied access to READ FIRST {thread_id}. Restore bot access.") from exc
+            raise
+        return thread, message
+
     async def ensure_submission_notice(self) -> None:
         forum = await self.channel()
         if not isinstance(forum, discord.ForumChannel):
             return
         store = self.records.store
-        rows = await asyncio.to_thread(
-            supabase_service.select, "capper_forum_notices", "*", {"forum_channel_id": str(forum.id)},
-        )
+        key = {"forum_channel_id": str(forum.id)}
+        rows = await asyncio.to_thread(supabase_service.select, "capper_forum_notices", "*", key)
         notice = (rows.data or [None])[0]
-        if notice is None:
-            if not await asyncio.to_thread(store.claim, "capper_forum_notices", {
-                "forum_channel_id": str(forum.id), "thread_id": "sending",
-            }, "forum_channel_id"):
+        if notice and notice["thread_id"] == "sending":
+            raise RuntimeError("Submission notice delivery is uncertain. Link its verified thread ID before retrying.")
+        saved = await self.saved_submission_notice(forum, int(notice["thread_id"])) if notice else None
+        if saved is None:
+            self.submission_notice_ready = False
+            if notice:
+                claim = await asyncio.to_thread(
+                    supabase_service.update, "capper_forum_notices", {"thread_id": "sending"},
+                    {**key, "thread_id": notice["thread_id"]},
+                )
+                if not claim.data:
+                    raise RuntimeError("The saved submission notice changed. Check Discord before retrying.")
+            elif not await asyncio.to_thread(
+                store.claim, "capper_forum_notices", {**key, "thread_id": "sending"}, "forum_channel_id",
+            ):
                 raise RuntimeError("Notice creation is already claimed; inspect Discord before retrying.")
             created = await forum.create_thread(
-                name="READ FIRST - Slip privacy and submission rules", content=SUBMISSION_NOTICE,
+                name=NOTICE_TITLE, content=SUBMISSION_NOTICE,
                 auto_archive_duration=10080,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
-            thread = created.thread
-            await asyncio.to_thread(store.update, "capper_forum_notices", {"thread_id": str(thread.id)},
-                                    {"forum_channel_id": str(forum.id)})
+            thread, message = created.thread, created.message
         else:
-            if notice["thread_id"] == "sending":
-                raise RuntimeError("Submission notice delivery is uncertain. Link its verified thread ID before retrying.")
-            thread = await self.publisher.resolve_channel(int(notice["thread_id"]), "submission notice", required=True)
-            if not isinstance(thread, discord.Thread) or thread.parent_id != forum.id:
-                raise RuntimeError("Saved submission notice is outside the configured forum.")
-            message = await thread.fetch_message(thread.id)
-            if message.author.id != self.bot.user.id:
-                raise RuntimeError("Submission notice is not bot-owned.")
-            if thread.archived:
-                thread = await thread.edit(archived=False, reason="Maintain capper submission notice")
-            if message.content != SUBMISSION_NOTICE:
-                await message.edit(content=SUBMISSION_NOTICE, allowed_mentions=discord.AllowedMentions.none())
+            thread, message = saved
+        if (thread.parent_id != forum.id or thread.guild.id != GUILD_ID or thread.owner_id != self.bot.user.id
+                or message.id != thread.id or message.author.id != self.bot.user.id):
+            raise RuntimeError("Cannot verify the bot-owned submission notice in the configured ballot forum.")
+        if thread.name != NOTICE_TITLE and not message.content.startswith("**How to submit an official pick**"):
+            raise RuntimeError("The saved thread does not look like READ FIRST. Verify the notice ID before retrying.")
+        if saved is None:
+            await asyncio.to_thread(store.update, "capper_forum_notices", {"thread_id": str(thread.id)},
+                                    {**key, "thread_id": "sending"})
+            logger.info("capper_notice_created forum=%s thread=%s", forum.id, thread.id)
+        if thread.archived:
+            thread = await thread.edit(archived=False, reason="Maintain capper submission notice")
+        if message.content != SUBMISSION_NOTICE:
+            await message.edit(content=SUBMISSION_NOTICE, allowed_mentions=discord.AllowedMentions.none())
         if not thread.flags.pinned:
             await thread.edit(pinned=True, reason="Keep privacy and submission rules visible before upload")
-        if thread.id != ACKNOWLEDGEMENT_THREAD_ID:
-            raise RuntimeError("The saved submission notice does not match the required acknowledgement thread.")
-        message = await thread.fetch_message(thread.id)
         await message.add_reaction(ACKNOWLEDGEMENT_EMOJI)
+        self.notice_thread_id = thread.id
         async for reply in thread.history(limit=None, after=discord.Object(id=thread.id)):
             await self.delete_notice_reply(reply)
 
@@ -595,7 +625,7 @@ class CapperSlipReviews(commands.Cog):
         await self.scan_slips.coro(self)
 
     async def queue_intake(self, thread_id: int) -> None:
-        if thread_id in self.queued_ids or thread_id in self.intake_ids:
+        if thread_id == self.notice_thread_id or thread_id in self.queued_ids or thread_id in self.intake_ids:
             return
         if self.publisher.get_testing():
             await self.notify_blocked_post(thread_id, TESTING_PAUSE_NOTICE)
@@ -614,7 +644,8 @@ class CapperSlipReviews(commands.Cog):
 
     @commands.Cog.listener()
     async def on_thread_create(self, thread: discord.Thread) -> None:
-        if thread.guild.id == GUILD_ID and thread.parent_id == CAPPER_BALLOT_CHANNEL_ID:
+        if (thread.guild.id == GUILD_ID and thread.parent_id == CAPPER_BALLOT_CHANNEL_ID
+                and thread.owner_id != self.bot.user.id):
             await self.queue_intake(thread.id)
 
     @commands.Cog.listener()
@@ -626,6 +657,10 @@ class CapperSlipReviews(commands.Cog):
     @commands.Cog.listener()
     async def on_raw_thread_delete(self, payload: discord.RawThreadDeleteEvent) -> None:
         if payload.guild_id != GUILD_ID or payload.parent_id != CAPPER_BALLOT_CHANNEL_ID:
+            return
+        if payload.thread_id == self.notice_thread_id:
+            self.submission_notice_ready = False
+            self.notice_thread_id = None
             return
         try:
             marked = await asyncio.to_thread(self.store.mark_review_deleted, payload.thread_id)
@@ -645,8 +680,8 @@ class CapperSlipReviews(commands.Cog):
         if (isinstance(message.channel, discord.Thread)
                 and message.guild is not None and message.guild.id == GUILD_ID
                 and message.channel.parent_id == CAPPER_BALLOT_CHANNEL_ID
-                and message.channel.id == ACKNOWLEDGEMENT_THREAD_ID):
-            if message.id != ACKNOWLEDGEMENT_THREAD_ID:
+                and message.channel.id == self.notice_thread_id):
+            if message.id != self.notice_thread_id:
                 await self.delete_notice_reply(message)
             return
         if (not message.author.bot and isinstance(message.channel, discord.Thread)
@@ -665,7 +700,7 @@ class CapperSlipReviews(commands.Cog):
             await self.publisher.staff_alert(
                 "slip_notice_read_only",
                 f"Could not delete reply {message.id} in the read-only submission rules thread "
-                f"{ACKNOWLEDGEMENT_THREAD_ID}. Check Manage Messages permission and bot logs.",
+                f"{self.notice_thread_id}. Check Manage Messages permission and bot logs.",
             )
             raise
 
@@ -1030,7 +1065,7 @@ class CapperSlipReviews(commands.Cog):
 
     async def notify_blocked_post(self, thread_id: int, text: str) -> None:
         """Tell the capper in their post why nothing happened, once per post while this process runs."""
-        if thread_id == ACKNOWLEDGEMENT_THREAD_ID or thread_id in self.capper_notices:
+        if thread_id == self.notice_thread_id or thread_id in self.capper_notices:
             return
         # Thread-create and starter-message events can arrive together, before channel resolution finishes.
         self.capper_notices.add(thread_id)
@@ -1125,7 +1160,7 @@ class CapperSlipReviews(commands.Cog):
             await asyncio.to_thread(self.store.advance, message.id)
 
     async def discover_thread(self, forum, thread, *, since: datetime | None = None) -> None:
-        if thread.id == ACKNOWLEDGEMENT_THREAD_ID:
+        if thread.id == self.notice_thread_id:
             return
         async with self.discovery_locks.setdefault(thread.id, asyncio.Lock()):
             if await asyncio.to_thread(self.store.find, thread.id, columns="message_id"):
@@ -1133,13 +1168,16 @@ class CapperSlipReviews(commands.Cog):
             await self.discover_locked_thread(forum, thread, since=since)
 
     async def has_submission_acknowledgement(self, user_id: int) -> bool:
+        notice_id = self.notice_thread_id
+        if notice_id is None:
+            raise RuntimeError("The submission notice has not been verified.")
         thread = await self.publisher.resolve_channel(
-            ACKNOWLEDGEMENT_THREAD_ID, "capper submission acknowledgement", required=True,
+            notice_id, "capper submission acknowledgement", required=True,
         )
         if (not isinstance(thread, discord.Thread) or thread.guild.id != GUILD_ID
-                or thread.parent_id != CAPPER_BALLOT_CHANNEL_ID):
+                or thread.id != notice_id or thread.parent_id != CAPPER_BALLOT_CHANNEL_ID):
             raise RuntimeError("The acknowledgement thread is outside the configured ballot forum.")
-        message = await thread.fetch_message(ACKNOWLEDGEMENT_THREAD_ID)
+        message = await thread.fetch_message(notice_id)
         if message.author.id != self.bot.user.id:
             raise RuntimeError("The acknowledgement notice must be bot-owned.")
         for reaction in message.reactions:
@@ -1159,10 +1197,25 @@ class CapperSlipReviews(commands.Cog):
         member = forum.guild.get_member(message.author.id) or await forum.guild.fetch_member(message.author.id)
         if not self.publisher.is_tracked_operator(member):
             return
-        if not await self.has_submission_acknowledgement(member.id):
+        notice_id = self.notice_thread_id
+        if notice_id is None or not self.submission_notice_ready:
+            raise RuntimeError("The submission notice has not been verified.")
+        acknowledged = await self.has_submission_acknowledgement(member.id)
+        if self.notice_thread_id != notice_id or not self.submission_notice_ready:
+            raise RuntimeError("The submission notice changed while checking the handshake. Retry on the next scan.")
+        if not acknowledged:
+            link = f"https://discord.com/channels/{GUILD_ID}/{notice_id}/{notice_id}"
+            # Discord snowflakes order the slip and the replacement notice across bot restarts.
+            if thread.id < notice_id:
+                reason = f"READ FIRST was replaced. React with {ACKNOWLEDGEMENT_EMOJI} here: {link}"
+                if await asyncio.to_thread(self.store.claim_invalid, thread.id, f"notice:{notice_id}", reason, str(forum.id)):
+                    await thread.send(
+                        f"<@{member.id}>, {reason}\nLeave this slip here. The bot rechecks every five minutes; do not repost.",
+                        allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=member.id)]),
+                    )
+                return
             await thread.delete(reason="Capper has not acknowledged the submission rules with the required reaction")
             logger.info("slip_unacknowledged_post_deleted thread=%s author=%s", thread.id, member.id)
-            link = f"https://discord.com/channels/{GUILD_ID}/{ACKNOWLEDGEMENT_THREAD_ID}/{ACKNOWLEDGEMENT_THREAD_ID}"
             error = (
                 f"Your capper ballot post was deleted because you have not acknowledged the submission rules. "
                 f"Read the opening message and react with {ACKNOWLEDGEMENT_EMOJI} here: {link}\n"

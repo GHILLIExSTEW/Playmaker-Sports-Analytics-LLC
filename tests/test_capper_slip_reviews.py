@@ -4,7 +4,7 @@ import time
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 from io import BytesIO
 from PIL import Image
 
@@ -83,6 +83,7 @@ def make_cog(monkeypatch):
         publish_free_play=AsyncMock(return_value=published),
     )
     cog.needs_reconciliation = False
+    cog.notice_thread_id = 400
     cog.submission_notice_ready = True
     cog.valid_source = AsyncMock(return_value=True)
     cog.has_submission_acknowledgement = AsyncMock(return_value=True)
@@ -1291,6 +1292,7 @@ def forum_channel():
 def review_thread(thread_id=500):
     thread = Mock(spec=discord.Thread)
     thread.id, thread.parent_id = thread_id, module.CAPPER_BALLOT_CHANNEL_ID
+    thread.owner_id = 42
     thread.name = "1u Wolves ML"
     thread.guild = SimpleNamespace(id=123)
     thread.archived, thread.locked = False, False
@@ -1342,7 +1344,7 @@ def test_submission_acknowledgement_is_required_before_image_intake(monkeypatch,
             thread.delete.assert_awaited_once()
             cog.intake.assert_not_awaited()
             member.send.assert_awaited_once()
-            assert str(module.ACKNOWLEDGEMENT_THREAD_ID) in member.send.call_args.args[0]
+            assert str(cog.notice_thread_id) in member.send.call_args.args[0]
             assert module.ACKNOWLEDGEMENT_EMOJI in member.send.call_args.args[0]
             cog.store.register.assert_not_called()
             cog.publisher.images.extract_play.assert_not_called()
@@ -1625,7 +1627,7 @@ def test_acknowledgement_failures_are_explicit_and_never_intake(monkeypatch, fai
 def test_acknowledgement_checks_live_reaction_users_on_exact_notice(monkeypatch, kind):
     async def check():
         cog, _, _ = make_cog(monkeypatch)
-        thread = review_thread(module.ACKNOWLEDGEMENT_THREAD_ID)
+        thread = review_thread(cog.notice_thread_id)
         cog.publisher.resolve_channel.return_value = thread
         user = SimpleNamespace(id=43 if kind == "wrong-user" else 42, bot=kind == "bot")
         async def users(**kwargs):
@@ -1639,14 +1641,14 @@ def test_acknowledgement_checks_live_reaction_users_on_exact_notice(monkeypatch,
         )
         result = await CapperSlipReviews.has_submission_acknowledgement(cog, 42)
         assert result is (kind == "correct")
-        thread.fetch_message.assert_awaited_once_with(module.ACKNOWLEDGEMENT_THREAD_ID)
+        thread.fetch_message.assert_awaited_once_with(cog.notice_thread_id)
     asyncio.run(check())
 
 
 def test_acknowledgement_thread_is_never_processed_or_deleted(monkeypatch):
     async def check():
         cog, _, _ = make_cog(monkeypatch)
-        forum, thread = forum_channel(), review_thread(module.ACKNOWLEDGEMENT_THREAD_ID)
+        forum, thread = forum_channel(), review_thread(cog.notice_thread_id)
         await cog.discover_thread(forum, thread)
         thread.fetch_message.assert_not_awaited()
         thread.delete.assert_not_awaited()
@@ -1667,16 +1669,141 @@ def test_registered_review_is_not_deleted_when_acknowledgement_is_removed(monkey
     asyncio.run(check())
 
 
+def test_deleted_notice_is_replaced_once_and_earlier_slips_wait_for_new_handshake(monkeypatch):
+    async def check():
+        cog, _, prompt = make_cog(monkeypatch)
+        forum, replacement, slip = forum_channel(), review_thread(700), review_thread(500)
+        cog.checked_forum.resolve = AsyncMock(return_value=forum)
+        saved = {"forum_channel_id": str(forum.id), "thread_id": "400"}
+        monkeypatch.setattr(module.supabase_service, "select", Mock(return_value=SimpleNamespace(data=[saved])))
+        update = Mock(return_value=SimpleNamespace(data=[saved]))
+        monkeypatch.setattr(module.supabase_service, "update", update)
+        missing = discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), {"code": 10003, "message": "Unknown Channel"})
+        error = RuntimeError("submission notice=400 is not reachable")
+        error.__cause__ = missing
+        cog.publisher.resolve_channel.side_effect = [error, replacement, replacement, replacement, replacement]
+        replacement.owner_id = cog.bot.user.id
+        replacement.flags = SimpleNamespace(pinned=False)
+        notice = SimpleNamespace(id=replacement.id, author=cog.bot.user, content=module.SUBMISSION_NOTICE,
+                                 add_reaction=AsyncMock(), reactions=[])
+        forum.create_thread.return_value = SimpleNamespace(thread=replacement, message=notice)
+        replacement.fetch_message.return_value = notice
+
+        async def history(**kwargs):
+            for reply in ():
+                yield reply
+
+        replacement.history = history
+        cog.discover = AsyncMock()
+        await cog.scan_slips.coro(cog)
+        assert cog.submission_notice_ready and cog.notice_thread_id == replacement.id
+        assert update.call_args_list == [
+            call("capper_forum_notices", {"thread_id": "sending"}, saved),
+            call("capper_forum_notices", {"thread_id": "700"}, {"forum_channel_id": str(forum.id), "thread_id": "sending"}),
+        ]
+        replacement.edit.assert_awaited_once_with(pinned=True, reason="Keep privacy and submission rules visible before upload")
+        notice.add_reaction.assert_awaited_once_with(module.ACKNOWLEDGEMENT_EMOJI)
+        replacement.fetch_message.assert_not_awaited()
+        cog.discover.assert_awaited_once_with(forum)
+
+        saved["thread_id"] = "700"
+        cog.notice_thread_id = None
+        replacement.flags.pinned = True
+        await cog.ensure_submission_notice()
+        forum.create_thread.assert_awaited_once()
+        assert cog.notice_thread_id == 700
+
+        del cog.has_submission_acknowledgement
+        source, image = slip_source(slip)
+        source.author.bot = False
+        slip.fetch_message.return_value = source
+        slip.send = AsyncMock(return_value=prompt)
+        cog.store.claim_invalid.side_effect = [True, False]
+        cog.intake = AsyncMock()
+        since = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        await cog.discover_thread(forum, slip, since=since)
+        await cog.discover_thread(forum, slip, since=since)
+        slip.send.assert_awaited_once()
+        slip.delete.assert_not_awaited()
+        cog.intake.assert_not_awaited()
+        assert "/700/700" in slip.send.await_args.args[0]
+
+        async def users(**kwargs):
+            yield source.author
+
+        notice.reactions.append(SimpleNamespace(emoji=module.ACKNOWLEDGEMENT_EMOJI, users=users))
+        await cog.discover_thread(forum, slip, since=since)
+        cog.intake.assert_awaited_once_with(source, [image])
+        slip.delete.assert_not_awaited()
+        cog.publisher.staff_alert.assert_not_awaited()
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("wrong", ["forum", "guild", "owner", "author", "unrelated"])
+def test_saved_notice_must_be_the_bot_rules_post_before_any_changes(monkeypatch, wrong):
+    cog, _, _ = make_cog(monkeypatch)
+    forum, thread = forum_channel(), review_thread(701)
+    cog.checked_forum.resolve = AsyncMock(return_value=forum)
+    cog.publisher.resolve_channel.return_value = thread
+    monkeypatch.setattr(module.supabase_service, "select", Mock(return_value=SimpleNamespace(data=[{"thread_id": "701"}])))
+    if wrong == "forum":
+        thread.parent_id = 1234
+    if wrong == "guild":
+        thread.guild.id = 5678
+    thread.owner_id = 42 if wrong == "owner" else cog.bot.user.id
+    if wrong != "unrelated":
+        thread.name = module.NOTICE_TITLE
+    thread.archived = True
+    message = SimpleNamespace(id=thread.id, author=SimpleNamespace(id=42) if wrong == "author" else cog.bot.user,
+                              content="Other content", edit=AsyncMock(), add_reaction=AsyncMock())
+    thread.fetch_message.return_value = message
+    with pytest.raises(RuntimeError, match="outside|bot-owned|READ FIRST"):
+        asyncio.run(cog.ensure_submission_notice())
+    forum.create_thread.assert_not_awaited()
+    thread.edit.assert_not_awaited()
+    message.edit.assert_not_awaited()
+    message.add_reaction.assert_not_awaited()
+
+
+@pytest.mark.parametrize("failure", ["denied", "missing-message", "lost-claim"])
+def test_notice_recovery_fails_closed_without_creating_a_duplicate(monkeypatch, failure):
+    cog, _, _ = make_cog(monkeypatch)
+    forum = forum_channel()
+    cog.checked_forum.resolve = AsyncMock(return_value=forum)
+    monkeypatch.setattr(module.supabase_service, "select", Mock(return_value=SimpleNamespace(data=[{"thread_id": "400"}])))
+    update = Mock(return_value=SimpleNamespace(data=[]))
+    monkeypatch.setattr(module.supabase_service, "update", update)
+    if failure == "denied":
+        cause = discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "Missing access")
+    else:
+        code = 10008 if failure == "missing-message" else 10003
+        cause = discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), {"code": code, "message": "Missing"})
+    error = RuntimeError("not reachable")
+    error.__cause__ = cause
+    cog.publisher.resolve_channel.side_effect = error
+    cog.discover = AsyncMock()
+
+    asyncio.run(cog.scan_slips.coro(cog))
+
+    assert not cog.submission_notice_ready
+    assert update.call_count == (1 if failure == "lost-claim" else 0)
+    forum.create_thread.assert_not_awaited()
+    cog.discover.assert_not_awaited()
+    cog.publisher.staff_alert.assert_awaited_once()
+
+
 def test_submission_notice_explains_acknowledgement_and_seeds_handshake(monkeypatch):
     async def check():
         cog, _, _ = make_cog(monkeypatch)
-        forum, thread = forum_channel(), review_thread(module.ACKNOWLEDGEMENT_THREAD_ID)
+        forum, thread = forum_channel(), review_thread(cog.notice_thread_id)
         cog.checked_forum.resolve = AsyncMock(return_value=forum)
         cog.publisher.resolve_channel.return_value = thread
+        thread.name = module.NOTICE_TITLE
+        thread.owner_id = cog.bot.user.id
         thread.flags = SimpleNamespace(pinned=True)
-        notice = SimpleNamespace(author=cog.bot.user, content="Old rules", edit=AsyncMock(), add_reaction=AsyncMock())
+        notice = SimpleNamespace(id=thread.id, author=cog.bot.user, content="Old rules", edit=AsyncMock(), add_reaction=AsyncMock())
         thread.fetch_message.return_value = notice
-        reply = SimpleNamespace(id=module.ACKNOWLEDGEMENT_THREAD_ID + 1, delete=AsyncMock())
+        reply = SimpleNamespace(id=thread.id + 1, delete=AsyncMock())
         async def history(**kwargs):
             yield reply
         thread.history = history
@@ -1710,7 +1837,7 @@ def test_notice_thread_deletes_all_replies_but_preserves_starter(monkeypatch, bo
     async def check():
         cog, _, _ = make_cog(monkeypatch)
         cog.queue_intake = AsyncMock()
-        thread = review_thread(module.ACKNOWLEDGEMENT_THREAD_ID)
+        thread = review_thread(cog.notice_thread_id)
         message = SimpleNamespace(
             id=thread.id if starter else thread.id + 1,
             channel=thread, guild=thread.guild, author=SimpleNamespace(bot=bot), delete=AsyncMock(),
@@ -1728,7 +1855,7 @@ def test_notice_thread_deletes_all_replies_but_preserves_starter(monkeypatch, bo
 def test_notice_read_only_gate_does_not_delete_elsewhere(monkeypatch, kind):
     async def check():
         cog, _, _ = make_cog(monkeypatch)
-        thread = review_thread(500 if kind == "other-thread" else module.ACKNOWLEDGEMENT_THREAD_ID)
+        thread = review_thread(500 if kind == "other-thread" else cog.notice_thread_id)
         if kind == "other-guild":
             thread.guild.id = 456
         if kind == "other-forum":
