@@ -11,6 +11,7 @@ import src.bot as bot_module
 import src.play_presentation as module
 from src.play_presentation import PlayPresentation, build_engagement_view
 from src.services.sportsbook_share import sportsbook_share
+from src.services.unabated import BookOption
 
 
 def cog():
@@ -95,6 +96,79 @@ def test_tail_dispatch_owns_existing_button_id():
     request = click()
     asyncio.run(presentation.on_play_feature_interaction(request))
     presentation.handle_tail_click.assert_awaited_once_with(request, 7)
+
+
+@pytest.mark.parametrize("webhook", [False, True])
+def test_generated_book_choice_preserves_card_and_current_tails_then_expires_on_settlement(monkeypatch, webhook, forum_files):
+    monkeypatch.setattr(module, "UNABATED_API_KEY", "test-only")
+    option = BookOption("Choose sportsbook", "https://www.gambly.com/share-bet/abc")
+    monkeypatch.setattr(module, "find_sportsbooks", AsyncMock(return_value=[option]))
+    presentation = cog()
+    legs = [{"selection": "Wolves ML", "odds": 150}]
+    saved = {**payload(), "id": 7, "status": "open", "tracking_scope": "capper" if webhook else "official", "message_id": "500"}
+    presentation.official._fetch_play.return_value = saved
+    presentation.official.get_play_legs.return_value = legs
+    thread = Mock(spec=discord.Thread, id=500, parent_id=module.FREE_PLAYS_CHANNEL_ID if webhook else module.OFFICIAL_CHANNEL_ID,
+                  archived=False)
+    presentation.resolve_channel.return_value = thread
+    embed = discord.Embed(title="Play #7").set_image(url="https://cdn.example.org/playmaker-card-7.png")
+    message = SimpleNamespace(
+        id=500, channel=thread, guild=thread.guild, webhook_id=777 if webhook else None, edit=AsyncMock(),
+        embeds=[embed], attachments=[SimpleNamespace(filename="playmaker-card-7.png", url=embed.image.url)],
+        components=[discord.components.ActionRow({"type": 1, "components": [
+            {"type": 2, "style": 3, "label": "Tail (4)", "custom_id": "pm:tail:7"},
+        ]})],
+    )
+    thread.fetch_message.return_value = message
+    card = SimpleNamespace(id=500, channel=SimpleNamespace(id=500))
+    asyncio.run(presentation.on_sportsbook_lookup(card, 7, legs, None))
+    edit = presentation.capper_webhook.return_value.edit_message if webhook else message.edit
+    edit.assert_awaited_once()
+    kwargs = edit.await_args.kwargs
+    assert [button.label for button in kwargs["view"].children] == ["Tail (4)", "Choose sportsbook"]
+    assert kwargs["view"].children[1].url == option.url
+    assert "1/1" in kwargs["embed"].footer.text and "Odds may differ" in kwargs["embed"].footer.text
+    assert "playmaker-card-7.png" in kwargs["embed"].image.url
+    assert "attachments" not in kwargs and saved["odds"] == 150
+    if webhook:
+        assert kwargs["thread"] is thread
+    message.embeds = [kwargs["embed"]]
+    message.components = [discord.components.ActionRow(row) for row in kwargs["view"].to_components()]
+    saved["status"] = "win"
+    asyncio.run(presentation.update_play_message(message, 7, "win"))
+    assert edit.await_count == 2
+    assert [button.label for button in edit.await_args.kwargs["view"].children] == ["Tail (4)"]
+    assert not edit.await_args.kwargs["embed"].footer.text
+    presentation.staff_alert.assert_not_awaited()
+
+
+@pytest.mark.parametrize("case", ["no-match", "timeout", "settled", "changed"])
+def test_book_lookup_does_not_change_a_card_on_failure_or_stale_results(monkeypatch, case):
+    monkeypatch.setattr(module, "UNABATED_API_KEY", "test-only")
+    lookup = AsyncMock(return_value=[] if case == "no-match" else [BookOption("Choose sportsbook", "https://gambly.com/share-bet/abc")])
+    if case == "timeout":
+        lookup.side_effect = asyncio.TimeoutError()
+    monkeypatch.setattr(module, "find_sportsbooks", lookup)
+    presentation = cog()
+    presentation.official._fetch_play.return_value = {"status": "win" if case == "settled" else "open", "message_id": "500"}
+    presentation.official.get_play_legs.return_value = [{"selection": "Other pick"}]
+    asyncio.run(presentation.on_sportsbook_lookup(SimpleNamespace(id=500), 7, [{"selection": "Home ML"}], None))
+    presentation.resolve_channel.assert_not_awaited()
+    assert presentation.staff_alert.await_count == (1 if case == "timeout" else 0)
+
+
+def test_undated_free_play_can_use_a_unique_cached_event_without_changing_record(monkeypatch):
+    monkeypatch.setattr(module, "UNABATED_API_KEY", "test-only")
+    lookup = AsyncMock(return_value=[])
+    monkeypatch.setattr(module, "find_sportsbooks", lookup)
+    presentation = cog()
+    start = "2099-12-20T01:00:00Z"
+    presentation.features.find_event.return_value = ({"start_at": start}, False)
+    leg = {"selection": "Wild ML", "details": {"home_name": "Minnesota Wild", "away_name": "Montreal Canadiens"}}
+    card = SimpleNamespace(created_at=discord.utils.utcnow())
+    asyncio.run(presentation.on_sportsbook_lookup(card, 7, [leg], None))
+    assert lookup.await_args.args[1] == [{**leg, "event_start": start}]
+    assert "event_start" not in leg
 
 
 @pytest.mark.parametrize("custom_id", ["pm:as:7:win", "pm:asx:7", "pm:insight:7", "unrelated:7"])
@@ -291,14 +365,15 @@ def existing_free_play(forum_files):
 
 
 @pytest.mark.parametrize("shared", [False, True])
-def test_direct_free_play_prepares_images_then_deletes_and_creates_new_webhook_thread(existing_free_play, shared):
+def test_direct_free_play_prepares_images_then_deletes_and_creates_new_webhook_thread(existing_free_play, shared, monkeypatch):
+    monkeypatch.setattr(module, "UNABATED_API_KEY", "test-only")
     presentation, thread, starter, old, card = existing_free_play
     data = presentation.official.get_play_for_message.return_value
-    data.update(message_id=None, leg_records=[{"selection": "Home ML"}])
+    data.update(message_id=None, legs=1, leg_records=[{"selection": "Home ML", "odds": 150}])
     url = "https://sportsbook.fanduel.com/addToBetslip?shareCode=abc123"
     if shared:
         data.update(sportsbook_share=sportsbook_share(url), shared_slip_image=b"original slip", legs=2)
-        data["leg_records"].append({"selection": "Wolves +3.5"})
+        data["leg_records"].append({"selection": "Wolves +3.5", "odds": -110})
     presentation.resolve_channel.return_value = thread
     hook = presentation.capper_webhook.return_value
     events = []
@@ -321,11 +396,13 @@ def test_direct_free_play_prepares_images_then_deletes_and_creates_new_webhook_t
     sent = hook.send.await_args.kwargs
     assert sent["applied_tags"] == thread.applied_tags
     if shared:
+        presentation.bot.dispatch.assert_not_called()
         assert sent["thread_name"] == "2-Leg Parlay (+150)"
         assert module.play_card_service.forum_files.await_args.kwargs["slip"] == b"original slip"
         assert sent["view"].children[1].url == url and sent["view"].children[1].label == "Open in FanDuel"
         assert url not in sent["content"] and url not in str(sent["embed"].to_dict())
     else:
+        presentation.bot.dispatch.assert_called_once_with("sportsbook_lookup", card, 7, data["leg_records"], None)
         assert sent["thread_name"] == thread.name and len(sent["view"].children) == 1
     assert "thread" not in sent and sent["wait"]
     assert sent["username"] == "Ace" and sent["avatar_url"] == starter.author.display_avatar.url

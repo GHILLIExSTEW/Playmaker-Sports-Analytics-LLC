@@ -45,9 +45,9 @@ class SportsbookShare:
     url: str
 
 
-def sportsbook_share(text: str, embedded_urls: Iterable[str] = ()) -> SportsbookShare | None:
+def sportsbook_share(text: str, embedded_urls: Iterable[str | None] = ()) -> SportsbookShare | None:
     links = {link.rstrip(".,!:)") for link in URL.findall(text)}
-    links.update(link for item in embedded_urls for link in URL.findall(item))
+    links.update(link for item in embedded_urls if item for link in URL.findall(item))
     if not links:
         return None
     if len(links) != 1:

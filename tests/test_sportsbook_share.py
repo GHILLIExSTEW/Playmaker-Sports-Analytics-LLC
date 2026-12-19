@@ -22,7 +22,8 @@ def test_share_keeps_the_original_deep_link(book, url):
 
 
 def test_share_link_can_come_from_discord_embed_url_without_message_text():
-    share = sportsbook_share("", [DK])
+    assert sportsbook_share("", [None]) is None
+    share = sportsbook_share("", [None, DK])
     assert share is not None and share.url == DK
 
 

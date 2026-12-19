@@ -141,7 +141,8 @@ def test_approved_ballot_uses_team_identity_rating_and_vote_units(monkeypatch, y
 
 
 @pytest.mark.parametrize("shared", [False, True])
-def test_official_forum_creates_one_post_with_card_tail_and_saved_thread(forum_files, shared):
+def test_official_forum_creates_one_post_with_card_tail_and_saved_thread(forum_files, shared, monkeypatch):
+    monkeypatch.setattr("src.play_presentation.UNABATED_API_KEY", "test-only")
     cog = make_cog()
     forum = Mock(spec=discord.ForumChannel, id=100, guild=SimpleNamespace(id=123))
     forum.flags.require_tag = False
@@ -160,12 +161,14 @@ def test_official_forum_creates_one_post_with_card_tail_and_saved_thread(forum_f
     forum.create_thread.assert_awaited_once()
     sent = forum.create_thread.await_args.kwargs
     if shared:
+        cog.bot.dispatch.assert_not_called()
         assert sent["name"] == "Wolves +3.5 (+150)"
         button = sent["view"].children[1]
         assert (button.label, button.url, button.style) == ("Open in DraftKings", url, discord.ButtonStyle.link)
         assert url not in str(sent["embed"].to_dict()) and url not in sent["content"]
         assert url not in str(cog.official.create_play_record.call_args)
     else:
+        cog.bot.dispatch.assert_called_once_with("sportsbook_lookup", forum.create_thread.return_value.message, 7, legs, None)
         assert "#7" in sent["name"] and "Wolves vs Suns" in sent["name"]
         assert len(sent["view"].children) == 1
     assert "Private capper" not in sent["name"] and len(sent["name"]) <= 100

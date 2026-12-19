@@ -91,11 +91,14 @@ def make_cog(monkeypatch):
     return cog, channel, prompt
 
 
-def test_free_forum_opt_in_completes_with_claimed_parent_not_new_thread(monkeypatch):
+@pytest.mark.parametrize("shared", [False, True])
+def test_free_forum_opt_in_completes_with_claimed_parent_not_new_thread(monkeypatch, shared):
+    monkeypatch.setattr("src.play_presentation.UNABATED_API_KEY", "test-only")
     cog, channel, _ = make_cog(monkeypatch)
     row = saved_row()
     link = "https://sportsbook.fanduel.com/addToBetslip?shareCode=abc123"
-    row["review"].update(shared_slip=True, source_text=link)
+    if shared:
+        row["review"].update(shared_slip=True, source_text=link)
     row.update(policy_version="slip-v3", state="rejected", decision={"outcome": "rejected"})
     cog.store.get.return_value = row
     cog.store.complete_personal_free_play.return_value = True
@@ -105,7 +108,14 @@ def test_free_forum_opt_in_completes_with_claimed_parent_not_new_thread(monkeypa
                               user=SimpleNamespace(id=42))
     asyncio.run(cog.submit_v3_free_play(request, 500, "1"))
     cog.store.complete_personal_free_play.assert_called_once_with(500, 300, 1000, 7)
-    assert cog.publish_free_play.await_args.args[2]["sportsbook_share"].url == link
+    published = cog.publish_free_play.await_args.args[2]
+    if shared:
+        assert published["sportsbook_share"].url == link
+        cog.bot.dispatch.assert_not_called()
+    else:
+        cog.bot.dispatch.assert_called_once_with(
+            "sportsbook_lookup", cog.publish_free_play.return_value, 7, published["leg_records"], row["event_starts_at"],
+        )
 
 
 @pytest.mark.parametrize("size", range(2, 9))

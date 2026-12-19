@@ -22,6 +22,7 @@ from src.config import (
 )
 from src.interaction_views import PreparedModalView
 from src.forum_health import CheckedForum
+from src.play_presentation import request_sportsbooks
 from src.services.ballot_vote_service import OBJECTIVE_POLICY_VERSION, approval_text, tail_rating
 from src.services.image_play_service import ImagePlayService
 from src.services.official_play_service import OfficialPlayService
@@ -48,13 +49,13 @@ SUBMISSION_NOTICE = (
     "Unacknowledged posts are deleted. React here and repost.\n"
     f"2. Create **one post per slip** in <#{CAPPER_BALLOT_CHANNEL_ID}>. Put your stake in the title "
     "(e.g. 1.5u Lakers ML). Attach one static JPEG, PNG or WebP (max 10 MB); the body may be blank. "
-    "Optional: add one sportsbook share link. A full Discord preview also works. "
-    "Members see the slip and can open the link. Hide names, account IDs, balances and barcodes.\n"
+    "Optional: one sportsbook link with image or full preview. "
+    "Members see the slip and link. Hide names, IDs, balances and barcodes.\n"
     "3. In your post, tap **Confirm play details**, then **Open form** within 3 minutes. "
     "Check every leg, odds and earliest start time. Your title stake (1u-3u, 0.25u steps) is pre-filled. "
     "Submit and get required approval before play starts.\n\n"
     f"**Do not submit in <#{OFFICIAL_CHANNEL_ID}>.** The bot creates a thread there for each approved pick. "
-    "Discuss the pick there. Tailing is optional and does not count as approval.\n\n"
+    "Tailing is optional, not approval.\n\n"
     "**Official rules**\n"
     "- Singles: negative odds or up to +350. Two legs: up to +500 combined. Three legs: below +500 combined. No 4+ legs.\n"
     "- DFS: only fixed whole-entry payouts convert to odds, not variable or tiered payouts.\n"
@@ -63,7 +64,8 @@ SUBMISSION_NOTICE = (
     "- Each pick counts once for the team at your stake and only on your record as the author.\n"
     "- If eligible, opt in to Free Plays (0.25u to 1.5u in 0.25u steps). Nothing posts automatically to Free Plays.\n\n"
     "**Privacy**\n"
-    "Images go to OpenAI for extraction, not training. At 3 AM Eastern, completed reviews move to private owner "
+    "Images go to OpenAI for extraction, not training. Without a link, published picks (not images) may go to "
+    "Unabated/Gambly for partner links. At 3 AM Eastern, completed reviews move to private owner "
     "records and are deleted here. Unresolved records stay protected. Archives expire 365 days after resolution. "
     "Capper, bet, approval and result summaries remain for stats. Discord and processor backups or others' copies may persist.\n"
     "Access, corrections or deletion: contact the owner or support@playmakersportsanalytics.com."
@@ -1852,6 +1854,8 @@ class CapperSlipReviews(commands.Cog):
             guild, author, payload, base64.b64decode(review["slip_base64"], validate=True),
         )
         await asyncio.to_thread(self.publisher.official.attach_message_id, payload["play_id"], message.id)
+        if not parsed.get("entry_payout"):
+            request_sportsbooks(self.bot, message, payload, row.get("event_starts_at"))
         return message, int(payload["play_id"])
 
     async def submit_v3_free_play(

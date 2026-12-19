@@ -12,7 +12,7 @@ from postgrest.exceptions import APIError
 
 from src.config import (
     FREE_PLAY_ROLE_ID, FREE_PLAYS_CHANNEL_ID, HIGHROLLER_ROLE_ID, LOSS_REACTION, OFFICIAL_CHANNEL_ID,
-    PARTIAL_REACTION, ROOKIE_ROLE_ID, VOID_REACTION, WIN_REACTION,
+    PARTIAL_REACTION, ROOKIE_ROLE_ID, UNABATED_API_KEY, VOID_REACTION, WIN_REACTION,
 )
 from src.play_channels import find_free_play_reply, find_play_message, prepare_play_edit
 from src.play_settlement import SETTLEABLE_STATUSES
@@ -20,11 +20,13 @@ from src.services.official_play_service import OfficialPlayService
 from src.services.play_features_service import PlayFeaturesService
 from src.services.play_service import PlayService
 from src.services.sportsbook_share import SportsbookShare
+from src.services.unabated import find_sportsbooks
 from src.services.play_card_service import (
     CARD_PREFIX, FORUM_PREVIEW_SIZE, MATCHUP_PREFIX, download_artwork, play_card_service,
 )
 
 logger = logging.getLogger("official_play_bot")
+BOOK_FOOTER = "Gambly partner links"
 
 
 def build_play_embed(payload: dict) -> discord.Embed:
@@ -130,6 +132,17 @@ def build_engagement_view(play_id: int, tails: int, *, share: SportsbookShare | 
     return view
 
 
+def request_sportsbooks(
+    bot: commands.Bot, card: discord.Message, play: dict, starts_at: str | None = None,
+) -> None:
+    if not UNABATED_API_KEY or play.get("sportsbook_share") or not play.get("leg_records"):
+        return
+    if len(play["leg_records"]) != play.get("legs") or any(leg.get("odds") is None for leg in play["leg_records"]):
+        return
+    # A lookup must never delay publication or turn a successfully recorded pick into a failed review.
+    bot.dispatch("sportsbook_lookup", card, int(play["play_id"]), play["leg_records"], starts_at)
+
+
 def shared_slip_title(payload: dict) -> str:
     legs = payload["leg_records"]
     line = " ".join(legs[0]["selection"].split()) if len(legs) == 1 else f"{len(legs)}-Leg Parlay"
@@ -220,6 +233,62 @@ class PlayPresentation(commands.Cog):
         else:
             await prepare_play_edit(message)
             await message.edit(**kwargs)
+
+    @commands.Cog.listener()
+    async def on_sportsbook_lookup(
+        self, card: discord.Message, play_id: int, legs: list[dict], starts_at: str | None,
+    ) -> None:
+        if not UNABATED_API_KEY or self.get_testing():
+            return
+        try:
+            # For undated screenshots use only a unique match from the existing schedule cache.
+            if not starts_at or len(legs) > 1:
+                event_cache = {}
+                legs = [leg.copy() for leg in legs]
+                for leg in legs:
+                    details = leg.get("details")
+                    if details and not details.get("event_date"):
+                        match = await asyncio.to_thread(
+                            self.features.find_event, details, card.created_at.isoformat(), event_cache,
+                        )
+                        if match:
+                            event, _ = match
+                            leg["event_start"] = event["start_at"]
+            options = await find_sportsbooks(UNABATED_API_KEY, legs, starts_at)
+            if not options:
+                logger.info("sportsbook_no_verified_match play=%s", play_id)
+                return
+            saved = await asyncio.to_thread(self.official._fetch_play, play_id)
+            if self.get_testing() or saved["status"] != "open" or saved.get("message_id") != str(card.id):
+                return
+            current = await asyncio.to_thread(self.official.get_play_legs, play_id)
+            if [leg["selection"] for leg in current] != [leg["selection"] for leg in legs]:
+                return
+            # Discord returns only a PartialMessageable when a webhook creates a new forum post.
+            channel = await self.resolve_channel(card.channel.id, "sportsbook card", required=True)
+            message = await channel.fetch_message(card.id)
+            if not has_play_card_image(message, play_id) or not message.embeds:
+                return
+            view = discord.ui.View.from_message(message, timeout=None)
+            if (not any(isinstance(item, discord.ui.Button) and item.custom_id == f"pm:tail:{play_id}" for item in view.children)
+                    or any(isinstance(item, discord.ui.Button) and item.url for item in view.children)):
+                return
+            for option in options[:25 - len(view.children)]:
+                view.add_item(discord.ui.Button(label=option.label, style=discord.ButtonStyle.link, url=option.url))
+            view.stop()
+            embed = message.embeds[0].copy()
+            embed.set_footer(text=(
+                f"{BOOK_FOOTER} | {len(legs)}/{len(legs)} legs matched. "
+                "Odds may differ from the posted pick. Verify every selection and price at the book."
+            ))
+            await self.edit_play_message(message, embed=embed, view=view)
+        except (httpx.HTTPError, asyncio.TimeoutError, ValueError, discord.HTTPException, APIError, RuntimeError) as exc:
+            error = f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
+            logger.warning("sportsbook_lookup_failed play=%s error=%s", play_id, error)
+            await self.staff_alert(
+                "sportsbook_lookup", f"Sportsbook lookup failed for Play #{play_id} ({error}). "
+                "The pick is still posted. Check Unabated access and Discord card permissions.",
+            )
 
     async def publish_play_message(
         self, interaction: discord.Interaction, payload: dict,
@@ -369,6 +438,8 @@ class PlayPresentation(commands.Cog):
             raise RuntimeError(f"Discord did not return a new webhook thread for Free Play #{play_id}.")
         logger.info("free_play_post_created play=%s source=%s thread=%s card=%s", play_id, thread.id, card.channel.id, card.id)
         await asyncio.to_thread(self.official.move_free_play_card, play, card.channel.id, card.id)
+        if not old:
+            request_sportsbooks(self.bot, card, play)
         has_tail = any(
             getattr(item, "custom_id", None) == f"pm:tail:{play_id}" for row in card.components for item in row.children
         )
@@ -476,7 +547,17 @@ class PlayPresentation(commands.Cog):
         async with rendered_play_files(
             play, message.guild, embed, forum=forum, source=message, legs=legs,
         ) as files:
-            await self.edit_play_message(message, embed=embed, attachments=files)
+            if (embed.footer.text or "").startswith(BOOK_FOOTER):
+                # Edits, regrades and settlement invalidate the earlier matched slip.
+                embed.remove_footer()
+                view = discord.ui.View.from_message(message, timeout=None)
+                for item in list(view.children):
+                    if isinstance(item, discord.ui.Button) and item.url:
+                        view.remove_item(item)
+                view.stop()
+                await self.edit_play_message(message, embed=embed, attachments=files, view=view)
+            else:
+                await self.edit_play_message(message, embed=embed, attachments=files)
 
     async def update_play_message(self, message: discord.Message | None, play_id: int, result: str) -> None:
         if message is None:
