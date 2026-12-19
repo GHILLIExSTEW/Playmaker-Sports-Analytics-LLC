@@ -179,7 +179,9 @@ class PlaySubmission(commands.Cog):
             self._recent_free_posts.append(message.id)
         images = [item for item in message.attachments if (item.content_type or "").startswith("image/")]
         try:
-            share = sportsbook_share(message.content) if free_post else None
+            share = sportsbook_share(
+                message.content, (embed.url for embed in getattr(message, "embeds", [])),
+            ) if free_post else None
         except ValueError as exc:
             await message.channel.send(f"{exc} Create a new Free Plays post to retry.")
             return False

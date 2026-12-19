@@ -21,6 +21,11 @@ def test_share_keeps_the_original_deep_link(book, url):
     assert share is not None and (share.book, share.url) == (book, url)
 
 
+def test_share_link_can_come_from_discord_embed_url_without_message_text():
+    share = sportsbook_share("", [DK])
+    assert share is not None and share.url == DK
+
+
 @pytest.mark.parametrize("text", [
     DK.replace("https:", "http:"),
     DK.replace(".com/", ".com.example.org/"),

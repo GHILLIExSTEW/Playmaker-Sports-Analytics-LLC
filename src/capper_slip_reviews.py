@@ -1051,6 +1051,15 @@ class CapperSlipReviews(commands.Cog):
         except discord.NotFound:
             return False
         saved = row["review"]
+        if saved.get("shared_slip"):
+            try:
+                share = sportsbook_share(
+                    message.content, (embed.url for embed in getattr(message, "embeds", [])),
+                )
+            except ValueError:
+                return False
+            if share is None or share.url != saved.get("sportsbook_share_url"):
+                return False
         return (
             str(message.author.id) == saved["author_id"]
             and message.content == saved["source_text"]
@@ -1171,7 +1180,7 @@ class CapperSlipReviews(commands.Cog):
                 )
             return
         images = [item for item in message.attachments if (item.content_type or "").startswith("image/")]
-        if not images and not message.content:
+        if not images and not message.content and not any(embed.url for embed in getattr(message, "embeds", [])):
             await self.reject_intake(message, "Attach one readable slip image to the opening post.")
             return
         stake = ImagePlayService.extract_units_from_text(thread.name)
@@ -1201,6 +1210,7 @@ class CapperSlipReviews(commands.Cog):
             "text": message.content,
             "edited": message.edited_at.isoformat() if message.edited_at else None,
             "attachments": [str(item.id) for item in message.attachments],
+            "embed_urls": [str(embed.url) for embed in getattr(message, "embeds", []) if embed.url],
         }
         if title is not None:
             fingerprint_data["title"] = title
@@ -1220,7 +1230,9 @@ class CapperSlipReviews(commands.Cog):
             if await asyncio.to_thread(self.store.find, message.id, columns="message_id"):
                 return
             try:
-                share = sportsbook_share(message.content) if isinstance(message.channel, discord.Thread) else None
+                share = sportsbook_share(
+                    message.content, (embed.url for embed in getattr(message, "embeds", [])),
+                ) if isinstance(message.channel, discord.Thread) else None
                 sanitized = await slip_image(message, images, share)
                 if len(sanitized) > message.guild.filesize_limit:
                     raise ValueError("The processed slip exceeds this server's upload limit. Upload a smaller image.")
@@ -1242,6 +1254,7 @@ class CapperSlipReviews(commands.Cog):
             }
             if share:
                 review["shared_slip"] = True
+                review["sportsbook_share_url"] = share.url
             if not await asyncio.to_thread(self.store.register, message.id, review):
                 return
             image_url = f"data:image/png;base64,{encoded}"
@@ -1513,7 +1526,9 @@ class CapperSlipReviews(commands.Cog):
         payload = await self.publisher.publish_approved(
             source, row["review"]["parsed"], decision,
             slip=base64.b64decode(row["review"]["slip_base64"], validate=True),
-            share=sportsbook_share(row["review"]["source_text"]) if row["review"].get("shared_slip") else None,
+            share=sportsbook_share(
+                row["review"]["source_text"], (row["review"].get("sportsbook_share_url") or "",),
+            ) if row["review"].get("shared_slip") else None,
         )
         try:
             await self.request_insight(int(payload["play_id"]))
@@ -1777,7 +1792,9 @@ class CapperSlipReviews(commands.Cog):
         if not payload.get("play_id"):
             raise RuntimeError("The capper Free Play record was not created.")
         if review.get("shared_slip"):
-            payload["sportsbook_share"] = sportsbook_share(review["source_text"])
+            payload["sportsbook_share"] = sportsbook_share(
+                review["source_text"], (review.get("sportsbook_share_url") or "",),
+            )
         message = await self.publish_free_play(
             guild, author, payload, base64.b64decode(review["slip_base64"], validate=True),
         )

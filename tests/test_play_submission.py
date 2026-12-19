@@ -314,8 +314,10 @@ def test_shared_free_play_waits_for_matching_preview_and_keeps_it_through_confir
     source = message()
     url = "https://sportsbook.fanduel.com/addToBetslip?shareCode=abc123"
     proxy = "https://media.discordapp.net/external/preview/slip.png"
-    source.content, source.attachments = f"Check out my bet! {url}", []
-    source.embeds = [discord.Embed(url="https://example.org/unrelated")]
+    source.content, source.attachments = "", []
+    source.embeds = [discord.Embed.from_dict({
+        "url": url, "image": {"url": "https://example.org/image", "proxy_url": proxy},
+    })]
     source.channel = Mock(spec=discord.Thread, id=source.id, parent_id=303)
     source.channel.name = "0.75u"
     source.channel.fetch_message.return_value = SimpleNamespace(

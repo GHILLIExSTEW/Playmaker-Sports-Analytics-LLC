@@ -13,6 +13,7 @@ import discord
 
 import src.capper_slip_reviews as module
 import src.forum_health as health
+import src.services.sportsbook_share as shares
 from src.capper_slip_reviews import CapperSlipReviews, SlipConfirmation, review_embed
 from src.services.ballot_vote_service import approval_text, slip_rating, tail_rating
 from src.services.slip_review_service import (
@@ -1431,6 +1432,42 @@ def test_shared_ballot_keeps_title_units_and_uses_saved_link_at_publication(monk
     asyncio.run(cog.evaluate_v3(channel, row))
     sent = cog.publisher.publish_approved.await_args
     assert sent.kwargs["share"].url == url and sent.kwargs["slip"] == base64.b64decode(review["slip_base64"])
+
+
+def test_shared_ballot_reads_link_from_discord_embed_without_text_or_attachment(monkeypatch):
+    cog, channel, prompt = make_cog(monkeypatch)
+    thread = review_thread()
+    thread.name, thread.send = "1.5u MTL@MIN o5.5", AsyncMock(return_value=prompt)
+    url = "https://sports.nj.betmgm.com/en/sports?options=123-456-789"
+    preview = "https://media.discordapp.net/external/preview/slip.png"
+    thread.embeds = [SimpleNamespace(
+        url=url,
+        image=SimpleNamespace(url="https://example.org/slip.png", proxy_url=preview),
+        thumbnail=SimpleNamespace(url=None, proxy_url=None),
+    )]
+    source, _ = slip_source(thread)
+    source.author.bot = False
+    source.content, source.attachments = "", []
+    source.embeds = thread.embeds
+    thread.fetch_message.return_value = source
+    raw = BytesIO()
+    Image.new("RGB", (10, 10), "white").save(raw, format="PNG")
+    monkeypatch.setattr(shares, "download_artwork", Mock(return_value=raw.getvalue()))
+    cog.publisher.images.extract_play.return_value = {
+        "units": None, "legs": [{"selection": "Over 5.5", "odds": -145}],
+    }
+
+    asyncio.run(cog.discover_locked_thread(
+        forum_channel(), thread, since=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    ))
+
+    review = cog.store.register.call_args.args[1]
+    assert review["source_text"] == ""
+    assert review["shared_slip"] is True and review["sportsbook_share_url"] == url
+    assert review["parsed"]["units"] == 1.5
+    assert cog.publisher.images.extract_play.call_args.args[1].startswith("Read only this shared ticket.")
+    assert url not in cog.publisher.images.extract_play.call_args.args[1]
+    cog.publisher.staff_alert.assert_not_awaited()
 
 
 @pytest.mark.parametrize(("title", "shown", "prefill"), [

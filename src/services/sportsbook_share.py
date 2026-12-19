@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
@@ -44,8 +45,9 @@ class SportsbookShare:
     url: str
 
 
-def sportsbook_share(text: str) -> SportsbookShare | None:
+def sportsbook_share(text: str, embedded_urls: Iterable[str] = ()) -> SportsbookShare | None:
     links = {link.rstrip(".,!:)") for link in URL.findall(text)}
+    links.update(link for item in embedded_urls for link in URL.findall(item))
     if not links:
         return None
     if len(links) != 1:
