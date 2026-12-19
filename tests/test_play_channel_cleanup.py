@@ -87,8 +87,24 @@ def test_clears_only_finished_fully_settled_days_in_each_forum(monkeypatch):
 
     deleted = {item.id for item in [*official.values(), *free.values()] if item.delete.await_count}
     assert deleted == {1, 2, 20, 21}
-    assert sorted(cog.store.plays_for_threads.call_args_list[0].args[0]) == [1, 2, 3, 4, 5, 6, 8]
     assert cog.store.bang_held.call_args_list[0].args[0] == [1, 2, 3]
+    cog.staff_alert.assert_not_awaited()
+
+
+def test_pinned_ticket_holds_its_day_until_settled_but_is_never_deleted(monkeypatch):
+    pinned, settled = thread(20, 222, pinned=True), thread(21, 222)
+    ticket = play(20, "open", DEC_14, message_id=2001, free_play_thread_id=20)
+    channels = {111: forum(111, []), 222: forum(222, [pinned], archived=[settled])}
+    cog = make_cog(monkeypatch, channels, [ticket, play(21, "loss", DEC_14)])
+
+    asyncio.run(cog.clear_settled_days.coro(cog))
+    settled.delete.assert_not_awaited()
+    pinned.delete.assert_not_awaited()
+
+    ticket["status"] = "void"
+    asyncio.run(cog.clear_settled_days.coro(cog))
+    settled.delete.assert_awaited_once()
+    pinned.delete.assert_not_awaited()
     cog.staff_alert.assert_not_awaited()
 
 

@@ -120,7 +120,6 @@ class PlayChannelCleanup(commands.Cog):
         threads = {thread.id: thread for thread in forum.threads if thread.parent_id == forum.id}
         async for thread in forum.archived_threads(limit=None):
             threads.setdefault(thread.id, thread)
-        threads = {thread_id: thread for thread_id, thread in threads.items() if not thread.flags.pinned}
         if not threads:
             return 0
         linked: dict[int, dict[int, dict]] = {}
@@ -128,7 +127,7 @@ class PlayChannelCleanup(commands.Cog):
             for column in ("message_id", "free_play_thread_id"):
                 if play.get(column) and int(play[column]) in threads:
                     linked.setdefault(int(play[column]), {})[int(play["id"])] = play
-        # A day stays up until it is over and every ticket posted in this forum that day has settled.
+        # Pinned tickets count toward settlement, but their threads are never deleted.
         days = {play_id: posted_day(play) for plays in linked.values() for play_id, play in plays.items()}
         blocked = {
             days[play_id] for plays in linked.values() for play_id, play in plays.items()
@@ -140,7 +139,7 @@ class PlayChannelCleanup(commands.Cog):
         held = await asyncio.to_thread(self.store.bang_held, sorted({play_id for thread_id in ready for play_id in linked[thread_id]}))
         deleted = 0
         for thread_id in ready:
-            if held.intersection(linked[thread_id]):
+            if threads[thread_id].flags.pinned or held.intersection(linked[thread_id]):
                 continue
             if self.get_testing():
                 break
