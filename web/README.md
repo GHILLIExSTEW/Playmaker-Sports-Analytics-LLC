@@ -393,7 +393,10 @@ expression.
   `supabase/migrations/20260930280000_member_profile_controls.sql` in Supabase
   SQL Editor.
 2. In Supabase **Authentication → Providers**, enable Discord and enter the
-  Discord application's client ID and newly rotated client secret.
+  Discord application's client ID and newly rotated client secret. Repeat the
+  secret step every time **Reset Secret** is clicked in the Discord portal;
+  otherwise sign-in fails with `Unable to exchange external code`, which the
+  account page now displays. The bot does not use the client secret.
 3. Copy the Supabase Discord callback URL shown for the provider (typically
   `https://<project-ref>.supabase.co/auth/v1/callback`) into Discord Developer
   Portal → OAuth2 → Redirects. Do not use the website's `/OauthURI/redirect`
