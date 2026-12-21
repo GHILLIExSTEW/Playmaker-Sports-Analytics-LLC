@@ -312,7 +312,9 @@ figures appear only after the settled record loads successfully.
 The website lists Chief as **showtime**, with a purple wordmark based on the
 capper's supplied lettering. New profile links use `/cappers/showtime`; existing
 `/cappers/chief` bookmarks open the same profile. The stored capper name stays
-unchanged for picks, favorites, stats, and editing permissions.
+unchanged for picks, favorites, stats, and editing permissions. On the capper
+page the wordmark follows the saved **Display name color** like any other
+capper's heading; the signature purple is only the automatic default.
 
 Apply `20261008120000_capper_full_appearance.sql` after background colors for
 separate name/link/body colors, heading-font choices, an optional banner image

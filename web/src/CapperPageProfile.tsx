@@ -299,13 +299,11 @@ export default function CapperPageProfile({ name, onSaved, onAppearance }: { nam
     {owner && editing && draft && <form className="capper-page-editor" onSubmit={save}>
       <label>Accent color<input type="color" value={draft.accent_color} onChange={(event) => setDraft({ ...draft, accent_color: event.target.value })} /></label>
       <label>Page background color<input type="color" value={draft.background_color} onChange={(event) => setDraft({ ...draft, background_color: event.target.value })} /></label>
-      {(['name_color', 'link_color', 'text_color'] as const).map((key) => key === 'name_color' && capperDisplayName(name) === 'showtime'
-        ? <p key={key}>The showtime wordmark uses its signature purple lettering.</p>
-        : <fieldset key={key}>
+      {(['name_color', 'link_color', 'text_color'] as const).map((key) => <fieldset key={key}>
         <legend>{{ name_color: 'Display name color', link_color: 'Link color', text_color: 'Body text color' }[key]}</legend>
         <label><input type="checkbox" checked={draft.appearance[key] === null} onChange={(event) => setDraft({
           ...draft, appearance: { ...draft.appearance, [key]: event.target.checked ? null : '#ffffff' },
-        })} /> Automatic color</label>
+        })} /> {key === 'name_color' && capperDisplayName(name) === 'showtime' ? 'Signature purple wordmark' : 'Automatic color'}</label>
         {draft.appearance[key] !== null && <label>Custom {key === 'name_color' ? 'name' : key === 'link_color' ? 'link' : 'text'} color<input type="color" value={draft.appearance[key] ?? '#ffffff'} onChange={(event) => setDraft({ ...draft, appearance: { ...draft.appearance, [key]: event.target.value } })} /></label>}
       </fieldset>)}
       <p>Automatic colors adapt to your background. For custom colors, choose contrasting shades so members can read your page.</p>
