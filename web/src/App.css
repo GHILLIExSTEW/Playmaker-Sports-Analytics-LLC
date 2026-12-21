@@ -404,7 +404,7 @@
 .avatar-3 { color: var(--ink); background: var(--violet); }
 .capper-index { position: absolute; top: 36px; right: 30px; color: #898691; font: 600 12px/1 var(--display); }
 .capper-card h3 { margin: 28px 0 4px; font: 700 32px/1 var(--display); text-transform: uppercase; }
-.showtime-wordmark { width: 4.4em; max-width: 100%; height: auto; color: var(--capper-wordmark, #bc00ff); }
+.showtime-wordmark { width: 4.4em; max-width: 100%; height: auto; color: var(--capper-name, #ffffff); }
 .capper-name-square { display: inline-flex; align-items: center; justify-content: center; width: 1em; height: 1em; border: 0.06em solid currentColor; line-height: 1; text-transform: none; vertical-align: -0.08em; }
 .capper-card > strong { color: var(--green); font-size: 12px; }
 .capper-card p { min-height: 72px; margin: 21px 0; color: var(--muted); font-size: 14px; line-height: 1.6; }

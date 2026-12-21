@@ -331,13 +331,14 @@ test('showtime wordmark and both profile URLs retain Chief picks, history and ow
     route.fulfill({ json: dataset.map(({ capper }) => ({ name: capper, avatar_url: null })) }))
   await page.route('**/rest/v1/rpc/capper_page_profile', route => route.fulfill({ json: {
     name: 'Chief', accent_color: '#ff0000', background_color: '#000000', bio: '', avatar_url: null,
-    social_links: {}, play_card_frame_path: null, appearance: { ...defaultAppearance, name_color: '#ffffff' },
+    social_links: {}, play_card_frame_path: null, appearance: { ...defaultAppearance, name_color: '#ffcc00' },
   } }))
 
   await page.goto('/cappers')
   const card = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'showtime', exact: true }) })
   await expect(card.locator('h3 svg')).toBeVisible()
-  await expect(card.locator('h3 svg')).toHaveCSS('fill', 'rgb(188, 0, 255)')
+  // The directory shows every capper name, wordmark included, in the default white.
+  await expect(card.locator('h3 svg')).toHaveCSS('fill', 'rgb(255, 255, 255)')
   await expect(card).toContainText('1 settled plays · 1-0')
   const link = card.getByRole('link', { name: 'Open capper homepage' })
   await expect(link).toHaveAttribute('href', '/cappers/showtime')
@@ -351,16 +352,16 @@ test('showtime wordmark and both profile URLs retain Chief picks, history and ow
     await expect(page).toHaveTitle('showtime | Playmaker Picks')
     await expect(page.getByRole('button', { name: 'Edit your capper page' })).toBeVisible()
     const wordmark = page.getByRole('heading', { level: 1, name: 'showtime', exact: true }).locator('svg')
-    // The saved Display name color applies to the wordmark; purple is only the automatic default.
-    await expect(wordmark).toHaveCSS('fill', 'rgb(255, 255, 255)')
+    // The saved Display name color applies to the wordmark like any other capper heading.
+    await expect(wordmark).toHaveCSS('fill', 'rgb(255, 204, 0)')
     await expect(wordmark).toBeInViewport({ ratio: 1 })
     await expect(page.getByRole('table', { name: 'showtime settled results' })).toContainText('Historical NHL play')
     await expect(page.getByRole('region', { name: 'showtime current picks' })).toContainText('New NHL selection')
   }
   await page.getByRole('button', { name: 'Edit your capper page' }).click()
   const nameColor = page.getByRole('group', { name: 'Display name color' })
-  await expect(nameColor.getByLabel('Signature purple wordmark')).not.toBeChecked()
-  await expect(nameColor.getByLabel('Custom name color')).toHaveValue('#ffffff')
+  await expect(nameColor.getByLabel('Automatic color')).not.toBeChecked()
+  await expect(nameColor.getByLabel('Custom name color')).toHaveValue('#ffcc00')
   await page.goto('/picks')
   const board = page.getByRole('region', { name: 'Current picks', exact: true })
   await board.getByLabel('Capper', { exact: true }).first().selectOption({ label: 'showtime' })

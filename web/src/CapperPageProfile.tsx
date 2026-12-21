@@ -303,7 +303,7 @@ export default function CapperPageProfile({ name, onSaved, onAppearance }: { nam
         <legend>{{ name_color: 'Display name color', link_color: 'Link color', text_color: 'Body text color' }[key]}</legend>
         <label><input type="checkbox" checked={draft.appearance[key] === null} onChange={(event) => setDraft({
           ...draft, appearance: { ...draft.appearance, [key]: event.target.checked ? null : '#ffffff' },
-        })} /> {key === 'name_color' && capperDisplayName(name) === 'showtime' ? 'Signature purple wordmark' : 'Automatic color'}</label>
+        })} /> Automatic color</label>
         {draft.appearance[key] !== null && <label>Custom {key === 'name_color' ? 'name' : key === 'link_color' ? 'link' : 'text'} color<input type="color" value={draft.appearance[key] ?? '#ffffff'} onChange={(event) => setDraft({ ...draft, appearance: { ...draft.appearance, [key]: event.target.value } })} /></label>}
       </fieldset>)}
       <p>Automatic colors adapt to your background. For custom colors, choose contrasting shades so members can read your page.</p>

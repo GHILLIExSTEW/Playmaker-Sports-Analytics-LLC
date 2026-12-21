@@ -141,7 +141,6 @@ function capperBackgroundStyle(theme: CapperTheme): CSSProperties {
   return { backgroundColor: color, color: ink,
     '--ink': ink, '--muted': ink,
     '--capper-name': theme.appearance.name_color ?? ink,
-    '--capper-wordmark': theme.appearance.name_color ?? '#bc00ff',
     '--capper-link': theme.appearance.link_color ?? ink,
     '--display': headingFonts[theme.appearance.heading_font],
     '--capper-accent': theme.accent_color,

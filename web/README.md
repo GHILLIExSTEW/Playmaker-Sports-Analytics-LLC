@@ -309,12 +309,12 @@ links to individual profiles. The same listing remains on the homepage at
 The directory displays loading, empty and retryable error states; performance
 figures appear only after the settled record loads successfully.
 
-The website lists Chief as **showtime**, with a purple wordmark based on the
+The website lists Chief as **showtime**, with an SVG wordmark based on the
 capper's supplied lettering. New profile links use `/cappers/showtime`; existing
 `/cappers/chief` bookmarks open the same profile. The stored capper name stays
-unchanged for picks, favorites, stats, and editing permissions. On the capper
-page the wordmark follows the saved **Display name color** like any other
-capper's heading; the signature purple is only the automatic default.
+unchanged for picks, favorites, stats, and editing permissions. The wordmark is
+white by default like every other capper name, and on the capper page it follows
+the saved **Display name color** like any other heading.
 
 Apply `20261008120000_capper_full_appearance.sql` after background colors for
 separate name/link/body colors, heading-font choices, an optional banner image
