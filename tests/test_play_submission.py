@@ -634,3 +634,19 @@ def test_unreadable_slip_reason_is_shown_to_the_author(monkeypatch):
     source.jump_url = "https://discord/message"
     asyncio.run(cog.handle_message(source))
     assert "No odds are shown for the second leg." in source.channel.send.call_args.args[0]
+
+
+def test_whole_entry_payout_slip_points_author_to_slip_reviews(monkeypatch):
+    monkeypatch.setattr(module, "CAPPER_CHANNEL_ID", 777)
+    monkeypatch.setattr(module, "CAPPER_BALLOT_CHANNEL_ID", 888)
+    cog = submission()
+    cog.images.extract_play.return_value = {
+        "units": 1, "entry_payout": {"type": "fixed", "multiplier": "5", "american_odds": 400},
+        "legs": [{"selection": "Pick one", "odds": None}, {"selection": "Pick two", "odds": None}],
+    }
+    source = message()
+    source.jump_url = "https://discord/message"
+    assert not asyncio.run(cog.handle_message(source))
+    public = source.channel.send.call_args.args[0]
+    assert "whole entry (5x)" in public and "<#888>" in public
+    cog.official.create_play_record.assert_not_called()

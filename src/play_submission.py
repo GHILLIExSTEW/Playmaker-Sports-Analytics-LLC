@@ -14,7 +14,10 @@ from discord import app_commands
 from discord.ext import commands
 
 from src.administration import TestFlowView, build_image_test_embed
-from src.config import CAPPER_CHANNEL_ID, FREE_PLAYS_CHANNEL_ID, OFFICIAL_ROLE_IDS, PLAY_POSTER_USER_IDS, TEST_CHANNEL_ID
+from src.config import (
+    CAPPER_BALLOT_CHANNEL_ID, CAPPER_CHANNEL_ID, FREE_PLAYS_CHANNEL_ID, OFFICIAL_ROLE_IDS, PLAY_POSTER_USER_IDS,
+    TEST_CHANNEL_ID,
+)
 from src.services.image_play_service import BallotUnreadable, ImagePlayService, VisionBudgetDenied, image_play_service
 from src.services.official_play_service import OfficialPlayService
 from src.services.play_service import MAX_FREE_PLAY_UNITS, PlayService
@@ -47,6 +50,18 @@ def can_submit_play_image(
     user: discord.abc.User, is_tracked_operator: Callable[[discord.abc.User], bool],
 ) -> bool:
     return user.id in PLAY_POSTER_USER_IDS or is_tracked_operator(user)
+
+
+def require_leg_odds(parsed: dict) -> dict:
+    """Direct image plays price every leg; whole-entry (DFS) payouts only work through slip reviews."""
+    if all(leg.get("odds") is not None for leg in parsed["legs"]):
+        return parsed
+    payout = parsed.get("entry_payout") or {}
+    shown = f" ({payout['multiplier']}x)" if payout.get("type") == "fixed" else ""
+    raise BallotUnreadable(
+        f"this slip prices the whole entry{shown} instead of each leg. Post it in <#{CAPPER_BALLOT_CHANNEL_ID}> "
+        "and opt in to Free Play there"
+    )
 
 
 def build_image_review_embed(parsed: dict) -> discord.Embed:
@@ -205,7 +220,7 @@ class PlaySubmission(commands.Cog):
                 parsed = await asyncio.to_thread(extract_shared_play, self.images, image_url, share, allow_missing_odds=False)
                 parsed.update(units=units, sportsbook_share=share, shared_slip_image=slip, image_url=None)
             else:
-                parsed = await asyncio.to_thread(self.images.extract_play, images[0].url, text)
+                parsed = require_leg_odds(await asyncio.to_thread(self.images.extract_play, images[0].url, text))
                 parsed["image_url"] = images[0].url
         except Exception as exc:
             logger.exception("automatic_image_extract_failed message=%s", message.id)
@@ -286,7 +301,7 @@ class PlaySubmission(commands.Cog):
             return
         await interaction.response.defer(ephemeral=True)
         try:
-            parsed = await asyncio.to_thread(self.images.extract_play, image.url)
+            parsed = require_leg_odds(await asyncio.to_thread(self.images.extract_play, image.url))
             parsed["image_url"] = image.url
         except Exception as exc:
             logger.exception("image_play_extract_failed interaction=%s", interaction.id)

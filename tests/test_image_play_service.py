@@ -76,13 +76,30 @@ def test_image_play_marks_flex_payout_as_variable_without_converting_headline():
     assert all(leg["odds"] is None for leg in data["legs"])
 
 
-def test_image_play_rejects_mixing_fixed_entry_payout_and_leg_odds():
-    with pytest.raises(ValueError, match="cannot be combined"):
-        ImagePlayService._validate({
-            "entry_payout_type": "fixed",
-            "entry_payout_multiplier": "3x",
-            "legs": [{"selection": "Pick one", "odds": -110}],
-        }, allow_missing_odds=True)
+def test_image_play_drops_parlay_headline_payout_when_leg_odds_explain_it():
+    data = {
+        "entry_payout_type": "fixed",
+        "entry_payout_multiplier": "3.64x",
+        "legs": [{"selection": "Pick one", "odds": -110}, {"selection": "Pick two", "odds": -110}],
+    }
+
+    ImagePlayService._validate(data, allow_missing_odds=True)
+
+    assert "entry_payout" not in data
+    assert [leg["odds"] for leg in data["legs"]] == [-110, -110]
+
+
+def test_image_play_keeps_fixed_payout_and_clears_invented_leg_odds():
+    data = {
+        "entry_payout_type": "fixed",
+        "entry_payout_multiplier": "5x",
+        "legs": [{"selection": "Pick one", "odds": -120}, {"selection": "Pick two", "odds": None}],
+    }
+
+    ImagePlayService._validate(data, allow_missing_odds=True)
+
+    assert data["entry_payout"]["multiplier"] == "5"
+    assert all(leg["odds"] is None for leg in data["legs"])
 
 
 def response(content, status=200):

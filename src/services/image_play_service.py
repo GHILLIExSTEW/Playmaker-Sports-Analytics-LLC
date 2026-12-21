@@ -252,7 +252,24 @@ class ImagePlayService:
                 odds = None
             leg["odds"] = odds
         if payout_type == "fixed" and any(leg.get("odds") is not None for leg in legs):
-            raise ValueError("A whole-entry payout cannot be combined with per-leg odds.")
+            ImagePlayService._reconcile_fixed_payout(data, legs)
+
+    @staticmethod
+    def _reconcile_fixed_payout(data: dict[str, Any], legs: list[dict[str, Any]]) -> None:
+        # Models often return both: a sportsbook parlay's headline payout alongside real per-leg
+        # prices, or a DFS entry's multiplier alongside invented per-leg odds. The author confirms
+        # every leg and payout in the form anyway, so keep whichever reading the slip supports.
+        multiplier = Decimal(data["entry_payout"]["multiplier"])
+        priced = [int(leg["odds"]) for leg in legs if leg.get("odds") is not None]
+        if len(priced) == len(legs):
+            combined = PlayService.combined_decimal_odds(priced)
+            if abs(combined - multiplier) <= multiplier * Decimal("0.1"):
+                # The "multiplier" is just the parlay's total return; the per-leg prices are the record.
+                data.pop("entry_payout", None)
+                data["entry_payout_type"] = "none"
+                return
+        for leg in legs:
+            leg["odds"] = None
 
 
 image_play_service = ImagePlayService()
