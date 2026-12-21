@@ -3,6 +3,7 @@ import type { Session } from '@supabase/supabase-js'
 import { ArrowRight, Copy, Download, LogOut, ShieldCheck, Trash2 } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import { supabase } from './supabaseClient'
+import { clearSignInRedirectError, signInRedirectError } from './authRedirect'
 import { MemberAccessNotice } from './MemberAccess'
 import CapperName from './CapperName'
 import { useMemberAccess } from './memberAccessContext'
@@ -49,13 +50,14 @@ export default function MemberAccountPage() {
   const [birthDate, setBirthDate] = useState('')
   const [pageState, setPageState] = useState<PageState>('loading')
   const [busyKey, setBusyKey] = useState('')
-  const [message, setMessage] = useState('')
+  const [message, setMessage] = useState(() => signInRedirectError(window.location) ?? '')
   const [retryCount, setRetryCount] = useState(0)
   const signedInUserId = session?.user.id
   const sessionMetadata = session?.user.user_metadata
 
   useEffect(() => {
     let cancelled = false
+    clearSignInRedirectError()
     supabase.auth.getSession().then(({ data, error }) => {
       if (cancelled) return
       if (error) setMessage('Could not check your sign-in session. Try again.')

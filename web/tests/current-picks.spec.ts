@@ -816,6 +816,18 @@ test(`account reloads saved profile controls and displays verified membership; s
 })
 }
 
+test('a failed Discord callback is explained on the account page instead of ignored', async ({ page }) => {
+  await mockApi(page)
+  await page.goto('/account?error=server_error&error_code=unexpected_failure'
+    + '&error_description=Unable+to+exchange+external+code%3A+gxJ5'
+    + '#error=server_error&error_code=unexpected_failure&error_description=Unable+to+exchange+external+code%253A+gxJ5&sb=')
+  const alert = page.getByRole('alert')
+  await expect(alert).toContainText('Discord sign-in did not complete: Unable to exchange external code: gxJ5.')
+  await expect(alert).toContainText('continue in this browser rather than the Discord app')
+  await expect(page.getByRole('button', { name: 'Continue with Discord' })).toBeVisible()
+  await expect(page).toHaveURL(/\/account$/)
+})
+
 test('no published open picks has a distinct empty state', async ({ page }) => {
   await mockApi(page, { dataset: [] })
   await page.goto('/picks')
