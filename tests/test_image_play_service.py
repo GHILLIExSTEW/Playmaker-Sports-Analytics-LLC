@@ -102,6 +102,73 @@ def test_image_play_keeps_fixed_payout_and_clears_invented_leg_odds():
     assert all(leg["odds"] is None for leg in data["legs"])
 
 
+@pytest.mark.parametrize("multiplier", ["105x", "+105", None])
+def test_image_play_recovers_american_headline_with_matching_leg_prices(multiplier):
+    data = {
+        "entry_payout_type": "fixed",
+        "entry_payout_multiplier": multiplier,
+        "entry_payout_evidence": "+105",
+        "legs": [{"selection": "TB moneyline", "odds": -225}, {"selection": "ANA +1.5", "odds": -235}],
+    }
+
+    ImagePlayService._validate(data)
+
+    assert "entry_payout" not in data
+    assert [leg["odds"] for leg in data["legs"]] == [-225, -235]
+
+
+@pytest.mark.parametrize("evidence", [None, "105x", "+500"])
+def test_image_play_does_not_guess_that_a_multiplier_is_american_odds(evidence):
+    data = {
+        "entry_payout_type": "fixed",
+        "entry_payout_multiplier": "105x",
+        "entry_payout_evidence": evidence,
+        "legs": [{"selection": "Pick one", "odds": -225}, {"selection": "Pick two", "odds": -235}],
+    }
+
+    ImagePlayService._validate(data)
+
+    assert data["entry_payout"]["multiplier"] == "105"
+    assert all(leg["odds"] is None for leg in data["legs"])
+
+
+@pytest.mark.parametrize("multiplier", [None, "", "1x", "unreadable"])
+def test_missing_fixed_multiplier_requires_author_confirmation(multiplier):
+    data = {
+        "entry_payout_type": "fixed",
+        "entry_payout_multiplier": multiplier,
+        "legs": [{"selection": "Pick one", "odds": None}],
+    }
+
+    ImagePlayService._validate(data, allow_missing_odds=True)
+
+    assert data["entry_payout"] == {"type": "unclear"}
+    assert data["legs"][0]["odds"] is None
+
+
+def test_american_headline_must_also_match_combined_leg_prices():
+    data = {
+        "entry_payout_type": "fixed",
+        "entry_payout_multiplier": "105x",
+        "entry_payout_evidence": "+105",
+        "legs": [{"selection": "Pick one", "odds": 300}, {"selection": "Pick two", "odds": 300}],
+    }
+
+    ImagePlayService._validate(data)
+
+    assert data["entry_payout"]["multiplier"] == "105"
+    assert all(leg["odds"] is None for leg in data["legs"])
+
+
+def test_missing_fixed_multiplier_still_rejected_without_author_confirmation():
+    with pytest.raises(ValueError, match="readable multiplier"):
+        ImagePlayService._validate({
+            "entry_payout_type": "fixed",
+            "entry_payout_multiplier": None,
+            "legs": [{"selection": "Pick one", "odds": None}],
+        })
+
+
 def response(content, status=200):
     return SimpleNamespace(
         status_code=status, text=str(content), raise_for_status=lambda: None,

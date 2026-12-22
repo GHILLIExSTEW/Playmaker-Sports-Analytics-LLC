@@ -51,10 +51,13 @@ class ImagePlayService:
     PROMPT = (
         "Read this betting slip. Return JSON only with keys: units (number), "
         "team_name (string or null), entry_payout_type (fixed, variable, none, or unclear), "
-        "entry_payout_multiplier (string or null), and legs (array). Each legs item must have "
+        "entry_payout_multiplier (string or null), entry_payout_evidence (string or null), "
+        "and legs (array). Each legs item must have "
         "selection (string) and odds (American integer, decimal odds, or null). Put a multiplier "
-        "only in entry_payout_multiplier when it is clearly the fixed total return for the whole entry; "
-        "never copy a whole-entry multiplier into each leg's odds. Mark Flex, tiered, partial-win, "
+        "only in entry_payout_multiplier when an explicit fixed total-return multiplier is shown for the whole entry; "
+        "copy its exact visible text into entry_payout_evidence. American odds such as +105 are not 105x; "
+        "a sportsbook parlay with individual leg odds and a combined American price is not a DFS multiplier. "
+        "Never copy a whole-entry multiplier into each leg's odds. Mark Flex, tiered, partial-win, "
         "or outcome-dependent payouts as variable, and do not infer a single odds number for them. "
         "Use none when no entry payout is shown and unclear when the payout basis cannot be identified. "
         "Do not guess unreadable text; "
@@ -212,30 +215,6 @@ class ImagePlayService:
         payout_type = data.get("entry_payout_type", "none")
         if payout_type not in {"fixed", "variable", "none", "unclear"}:
             raise ValueError("The image reader returned an unknown entry payout type.")
-        if payout_type == "fixed":
-            raw_multiplier = data.get("entry_payout_multiplier")
-            try:
-                multiplier_text = str(raw_multiplier).strip()
-                multiplier = PlayService.normalize_odds(
-                    multiplier_text if multiplier_text[-1:] in {"x", "X", "×"}
-                    else f"{multiplier_text}x",
-                )
-                numeric_multiplier = Decimal(re.sub(r"[xX×]$", "", multiplier_text))
-            except (InvalidOperation, TypeError, ValueError) as exc:
-                raise ValueError("A fixed entry payout requires a readable multiplier greater than 1.00x.") from exc
-            if not numeric_multiplier.is_finite() or numeric_multiplier <= 1:
-                raise ValueError("A fixed entry payout requires a readable multiplier greater than 1.00x.")
-            data["entry_payout"] = {
-                "type": "fixed",
-                "multiplier": format(numeric_multiplier.normalize(), "f"),
-                "american_odds": multiplier,
-            }
-        elif payout_type == "variable":
-            data["entry_payout"] = {"type": "variable"}
-        elif payout_type == "unclear":
-            data["entry_payout"] = {"type": "unclear"}
-        else:
-            data.pop("entry_payout", None)
         legs = data.get("legs")
         if not isinstance(legs, list) or not 1 <= len(legs) <= 10:
             raise ValueError("The image reader could not find 1-10 legs.")
@@ -246,13 +225,58 @@ class ImagePlayService:
                 odds = PlayService.normalize_odds(leg.get("odds"))
             except (TypeError, ValueError):
                 odds = 0
-            if odds == 0:
-                if not allow_missing_odds and payout_type not in {"fixed", "variable", "unclear"}:
-                    raise ValueError("At least one leg's odds could not be read.")
-                odds = None
-            leg["odds"] = odds
-        if payout_type == "fixed" and any(leg.get("odds") is not None for leg in legs):
+            leg["odds"] = odds or None
+
+        if payout_type == "fixed" and ImagePlayService._is_american_headline(data, legs):
+            payout_type = data["entry_payout_type"] = "none"
+        if payout_type == "fixed":
+            raw_multiplier = data.get("entry_payout_multiplier")
+            try:
+                multiplier_text = str(raw_multiplier).strip()
+                multiplier = PlayService.normalize_odds(
+                    multiplier_text if multiplier_text[-1:] in {"x", "X", "×"}
+                    else f"{multiplier_text}x",
+                )
+                numeric_multiplier = Decimal(re.sub(r"[xX×]$", "", multiplier_text))
+                if not numeric_multiplier.is_finite() or numeric_multiplier <= 1:
+                    raise ValueError
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                if not allow_missing_odds:
+                    raise ValueError("A fixed entry payout requires a readable multiplier greater than 1.00x.") from exc
+                data["entry_payout_type"] = "unclear"
+                data["entry_payout"] = {"type": "unclear"}
+            else:
+                data["entry_payout"] = {
+                    "type": "fixed",
+                    "multiplier": format(numeric_multiplier.normalize(), "f"),
+                    "american_odds": multiplier,
+                }
+        elif payout_type == "variable":
+            data["entry_payout"] = {"type": "variable"}
+        elif payout_type == "unclear":
+            data["entry_payout"] = {"type": "unclear"}
+        else:
+            data.pop("entry_payout", None)
+        for leg in legs:
+            if leg["odds"] is None and not allow_missing_odds and payout_type not in {"fixed", "variable", "unclear"}:
+                raise ValueError("At least one leg's odds could not be read.")
+        if data.get("entry_payout", {}).get("type") == "fixed" and any(leg.get("odds") is not None for leg in legs):
             ImagePlayService._reconcile_fixed_payout(data, legs)
+
+    @staticmethod
+    def _is_american_headline(data: dict[str, Any], legs: list[dict[str, Any]]) -> bool:
+        evidence = data.get("entry_payout_evidence")
+        if not isinstance(evidence, str) or not re.fullmatch(r"\+\d+", evidence.strip()):
+            return False
+        headline = int(evidence.strip())
+        raw = data.get("entry_payout_multiplier")
+        if raw not in (None, "") and not re.fullmatch(rf"\+?{headline}\s*[xX×]?", str(raw).strip()):
+            return False
+        if any(leg["odds"] is None for leg in legs):
+            return False
+        combined = PlayService.combined_decimal_odds([leg["odds"] for leg in legs])
+        expected = Decimal(1) + Decimal(headline) / 100
+        return abs(combined - expected) <= Decimal("0.02")
 
     @staticmethod
     def _reconcile_fixed_payout(data: dict[str, Any], legs: list[dict[str, Any]]) -> None:

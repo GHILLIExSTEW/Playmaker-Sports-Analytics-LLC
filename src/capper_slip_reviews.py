@@ -122,6 +122,12 @@ def review_embed(row: dict) -> discord.Embed:
                 value=f"{payout['multiplier']}x total return ({payout['american_odds']:+d}); no per-leg odds inferred.",
                 inline=False,
             )
+        elif (parsed.get("entry_payout") or {}).get("type") == "unclear":
+            embed.add_field(
+                name="Payout needs confirmation",
+                value="Verify the leg odds or enter the fixed whole-entry multiplier. Do not use a Flex or tiered payout.",
+                inline=False,
+            )
         if row.get("event_starts_at"):
             start = review_time(row["event_starts_at"])
             embed.add_field(name="Earliest event", value=f"<t:{int(start.timestamp())}:F>", inline=False)

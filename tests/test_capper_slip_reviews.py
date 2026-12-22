@@ -37,6 +37,17 @@ def saved_row():
     }
 
 
+def test_review_embed_warns_when_payout_needs_confirmation():
+    row = saved_row()
+    row["policy_version"] = "slip-v3"
+    row["review"]["parsed"]["entry_payout"] = {"type": "unclear"}
+
+    fields = {field.name: field.value for field in review_embed(row).fields}
+
+    assert "fixed whole-entry multiplier" in fields["Payout needs confirmation"]
+    assert "Flex or tiered" in fields["Payout needs confirmation"]
+
+
 def make_cog(monkeypatch):
     monkeypatch.setattr(module, "GUILD_ID", 123)
     monkeypatch.setattr(module, "CONFIRMATION_CHANNEL_ID", 200)
