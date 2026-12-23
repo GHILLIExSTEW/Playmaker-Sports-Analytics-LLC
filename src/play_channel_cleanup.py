@@ -10,6 +10,7 @@ from discord.ext import commands, tasks
 
 from src.config import FREE_PLAYS_CHANNEL_ID, GUILD_ID, OFFICIAL_CHANNEL_ID
 from src.datetime_utils import parse_iso_datetime
+from src.discord_retry import read_discord_history, retry_discord
 from src.services.play_features_service import EASTERN, SETTLED_RESULTS
 from src.services.supabase_service import supabase_service
 
@@ -108,7 +109,7 @@ class PlayChannelCleanup(commands.Cog):
         await self.bot.wait_until_ready()
 
     async def clear_forum(self, channel_id: int | None, setting: str, today: date) -> int:
-        forum = await self.resolve_channel(channel_id, setting, required=True)
+        forum = await retry_discord(self.resolve_channel, channel_id, setting, required=True)
         if not isinstance(forum, discord.ForumChannel):
             raise RuntimeError(f"{setting} must be a forum channel.")
         if forum.guild.id != GUILD_ID:
@@ -118,7 +119,7 @@ class PlayChannelCleanup(commands.Cog):
         if missing:
             raise RuntimeError(f"The bot is missing {', '.join(missing)} in {setting}.")
         threads = {thread.id: thread for thread in forum.threads if thread.parent_id == forum.id}
-        async for thread in forum.archived_threads(limit=None):
+        for thread in await read_discord_history(forum.archived_threads, limit=None):
             threads.setdefault(thread.id, thread)
         if not threads:
             return 0
@@ -144,7 +145,9 @@ class PlayChannelCleanup(commands.Cog):
             if self.get_testing():
                 break
             try:
-                await threads[thread_id].delete(reason="Daily clear: every ticket from this day has settled")
+                await retry_discord(
+                    threads[thread_id].delete, reason="Daily clear: every ticket from this day has settled",
+                )
             except discord.NotFound:
                 continue
             deleted += 1

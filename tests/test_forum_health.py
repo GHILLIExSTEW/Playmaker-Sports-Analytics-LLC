@@ -79,3 +79,18 @@ def test_configuration_failure_backs_off_network_and_explicit_health_can_retry()
         assert await checked.resolve(force=True) is forum
         assert checked.retry_at == 0
     asyncio.run(check())
+
+
+def test_transient_discord_failure_recovers_before_configuration_backoff(monkeypatch):
+    monkeypatch.setattr("src.discord_retry.asyncio.sleep", AsyncMock())
+    forum, _, _ = fixture_forum()
+    error = discord.DiscordServerError(
+        SimpleNamespace(status=503, reason="Service Unavailable", headers={}), "upstream timeout",
+    )
+    resolver = AsyncMock(side_effect=[error, forum])
+    checked = CheckedForum(resolver, 100, "ballots", records=False)
+
+    assert asyncio.run(checked.resolve()) is forum
+
+    assert checked.retry_at == 0
+    assert resolver.await_count == 2

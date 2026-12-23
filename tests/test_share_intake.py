@@ -168,7 +168,8 @@ def test_inbox_is_created_without_using_the_forums_only_pin(monkeypatch):
 
 
 @pytest.mark.parametrize("archived", [False, True])
-def test_existing_unpinned_inbox_is_reused_and_reopened(monkeypatch, archived):
+@pytest.mark.parametrize("transient_error", [False, True])
+def test_existing_unpinned_inbox_is_reused_and_reopened(monkeypatch, archived, transient_error):
     monkeypatch.setattr(module, "GUILD_ID", 123)
     thread = Mock(spec=discord.Thread)
     thread.id, thread.parent_id, thread.owner_id = 100, 200, 1
@@ -177,6 +178,12 @@ def test_existing_unpinned_inbox_is_reused_and_reopened(monkeypatch, archived):
     thread.flags = SimpleNamespace(pinned=False)
     starter = SimpleNamespace(author=SimpleNamespace(id=1), content=module.INBOX_TEXT)
     thread.fetch_message = AsyncMock(return_value=starter)
+    if transient_error:
+        monkeypatch.setattr("src.discord_retry.asyncio.sleep", AsyncMock())
+        error = discord.DiscordServerError(
+            SimpleNamespace(status=503, reason="Service Unavailable", headers={}), "upstream timeout",
+        )
+        thread.fetch_message.side_effect = [error, starter]
     thread.edit = AsyncMock(return_value=thread)
     forum = Mock(spec=discord.ForumChannel)
     forum.id = 200
@@ -192,6 +199,7 @@ def test_existing_unpinned_inbox_is_reused_and_reopened(monkeypatch, archived):
     )
     asyncio.run(cog.ensure_inbox())
     assert cog.thread_id == 100
+    assert thread.fetch_message.await_count == (2 if transient_error else 1)
     forum.create_thread.assert_not_awaited()
     if archived:
         thread.edit.assert_awaited_once_with(archived=False, reason="Keep shared slip inbox available")

@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 import discord
 
 from src.config import GUILD_ID, TRACKER_ROLE_ID
+from src.discord_retry import retry_discord
 
 FORUM_PERMISSIONS = (
     "view_channel", "read_message_history", "send_messages", "send_messages_in_threads",
@@ -61,7 +62,7 @@ class CheckedForum:
         if not force and time.monotonic() < self.retry_at:
             raise RuntimeError(f"{self.name} is in five-minute configuration backoff: {self.error}")
         try:
-            channel = await self.resolver(self.channel_id, self.name, required=True)
+            channel = await retry_discord(self.resolver, self.channel_id, self.name, required=True)
             if channel.guild.id != GUILD_ID:
                 raise RuntimeError(f"{self.name} must belong to the configured guild.")
             if isinstance(channel, discord.ForumChannel):

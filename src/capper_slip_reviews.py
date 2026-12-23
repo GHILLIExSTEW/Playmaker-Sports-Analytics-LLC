@@ -20,6 +20,7 @@ from src.config import (
     CAPPER_BALLOT_CHANNEL_ID, CAPPER_RECORD_CHANNEL_ID, CONFIRMATION_CHANNEL_ID,
     FREE_PLAYS_CHANNEL_ID, GUILD_ID, OFFICIAL_CHANNEL_ID, TRACKER_ROLE_ID,
 )
+from src.discord_retry import read_discord_history, retry_discord
 from src.interaction_views import PreparedModalView
 from src.forum_health import CheckedForum
 from src.play_presentation import request_sportsbooks
@@ -558,11 +559,13 @@ class CapperSlipReviews(commands.Cog):
         self, forum: discord.ForumChannel, thread_id: int,
     ) -> tuple[discord.Thread, discord.Message] | None:
         try:
-            thread = await self.publisher.resolve_channel(thread_id, "submission notice", required=True)
+            thread = await retry_discord(
+                self.publisher.resolve_channel, thread_id, "submission notice", required=True,
+            )
             if (not isinstance(thread, discord.Thread) or thread.id != thread_id
                     or thread.parent_id != forum.id or thread.guild.id != GUILD_ID):
                 raise RuntimeError("Saved submission notice is outside the configured forum.")
-            message = await thread.fetch_message(thread.id)
+            message = await retry_discord(thread.fetch_message, thread.id)
         except (RuntimeError, discord.HTTPException) as exc:
             # resolve_channel wraps Discord errors; a cached thread can also fail on fetch_message.
             cause = exc.__cause__ if isinstance(exc, RuntimeError) else exc
@@ -620,9 +623,10 @@ class CapperSlipReviews(commands.Cog):
             await message.edit(content=SUBMISSION_NOTICE, allowed_mentions=discord.AllowedMentions.none())
         if not thread.flags.pinned:
             await thread.edit(pinned=True, reason="Keep privacy and submission rules visible before upload")
-        await message.add_reaction(ACKNOWLEDGEMENT_EMOJI)
+        if not any(str(reaction.emoji) == ACKNOWLEDGEMENT_EMOJI and reaction.me for reaction in message.reactions):
+            await retry_discord(message.add_reaction, ACKNOWLEDGEMENT_EMOJI)
         self.notice_thread_id = thread.id
-        async for reply in thread.history(limit=None, after=discord.Object(id=thread.id)):
+        for reply in await read_discord_history(thread.history, limit=None, after=discord.Object(id=thread.id)):
             await self.delete_notice_reply(reply)
 
     @commands.Cog.listener()
@@ -738,7 +742,9 @@ class CapperSlipReviews(commands.Cog):
                         "you do not need to repost.",
                     )
                     return
-                thread = await self.publisher.resolve_channel(thread_id, "capper intake thread", required=True)
+                thread = await retry_discord(
+                    self.publisher.resolve_channel, thread_id, "capper intake thread", required=True,
+                )
                 if (not isinstance(thread, discord.Thread) or thread.guild.id != GUILD_ID
                         or thread.parent_id != CAPPER_BALLOT_CHANNEL_ID):
                     raise RuntimeError("Queued slip is outside the configured forum.")
@@ -1136,7 +1142,9 @@ class CapperSlipReviews(commands.Cog):
         if isinstance(channel, discord.ForumChannel):
             scanned_at = datetime.now(timezone.utc)
             scan = await asyncio.to_thread(self.store.scan_state)
-            threads = await self.forum_threads(channel, since=review_time(scan.get("forum_scanned_at") or scan["started_at"]))
+            threads = await retry_discord(
+                self.forum_threads, channel, since=review_time(scan.get("forum_scanned_at") or scan["started_at"]),
+            )
             listed = {thread.id for thread in threads}
             failed = False
             for thread_id in await asyncio.to_thread(self.store.invalid_ids, channel.id):
@@ -1201,27 +1209,31 @@ class CapperSlipReviews(commands.Cog):
         notice_id = self.notice_thread_id
         if notice_id is None:
             raise RuntimeError("The submission notice has not been verified.")
-        thread = await self.publisher.resolve_channel(
-            notice_id, "capper submission acknowledgement", required=True,
+        thread = await retry_discord(
+            self.publisher.resolve_channel, notice_id, "capper submission acknowledgement", required=True,
         )
         if (not isinstance(thread, discord.Thread) or thread.guild.id != GUILD_ID
                 or thread.id != notice_id or thread.parent_id != CAPPER_BALLOT_CHANNEL_ID):
             raise RuntimeError("The acknowledgement thread is outside the configured ballot forum.")
-        message = await thread.fetch_message(notice_id)
+        message = await retry_discord(thread.fetch_message, notice_id)
         if message.author.id != self.bot.user.id:
             raise RuntimeError("The acknowledgement notice must be bot-owned.")
         for reaction in message.reactions:
             if str(reaction.emoji) == ACKNOWLEDGEMENT_EMOJI:
-                async for user in reaction.users(limit=None):
-                    if user.id == user_id and not user.bot:
-                        return True
+                async def acknowledged() -> bool:
+                    async for user in reaction.users(limit=None):
+                        if user.id == user_id and not user.bot:
+                            return True
+                    return False
+
+                return await retry_discord(acknowledged)
         return False
 
     async def discover_locked_thread(self, forum, thread, *, since: datetime | None = None) -> None:
         if since is None:
             scan = await asyncio.to_thread(self.store.scan_state)
             since = review_time(scan["started_at"])
-        message = await thread.fetch_message(thread.id)
+        message = await retry_discord(thread.fetch_message, thread.id)
         if message.created_at < since:
             return
         if message.author.bot:
@@ -1236,7 +1248,7 @@ class CapperSlipReviews(commands.Cog):
             author_id = int(entry["author_id"])
         else:
             author_id = message.author.id
-        member = forum.guild.get_member(author_id) or await forum.guild.fetch_member(author_id)
+        member = forum.guild.get_member(author_id) or await retry_discord(forum.guild.fetch_member, author_id)
         if message.author.bot:
             message = SharedSource(message, member)
         if not self.publisher.is_tracked_operator(member):

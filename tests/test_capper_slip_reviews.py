@@ -1867,7 +1867,9 @@ def test_notice_recovery_fails_closed_without_creating_a_duplicate(monkeypatch, 
     cog.publisher.staff_alert.assert_awaited_once()
 
 
-def test_submission_notice_explains_acknowledgement_and_seeds_handshake(monkeypatch):
+@pytest.mark.parametrize("bot_reacted", [False, True])
+@pytest.mark.parametrize("transient_status", [None, 429, 503])
+def test_submission_notice_explains_acknowledgement_and_seeds_handshake(monkeypatch, bot_reacted, transient_status):
     async def check():
         cog, _, _ = make_cog(monkeypatch)
         forum, thread = forum_channel(), review_thread(cog.notice_thread_id)
@@ -1876,8 +1878,17 @@ def test_submission_notice_explains_acknowledgement_and_seeds_handshake(monkeypa
         thread.name = module.NOTICE_TITLE
         thread.owner_id = cog.bot.user.id
         thread.flags = SimpleNamespace(pinned=True)
-        notice = SimpleNamespace(id=thread.id, author=cog.bot.user, content="Old rules", edit=AsyncMock(), add_reaction=AsyncMock())
+        notice = SimpleNamespace(
+            id=thread.id, author=cog.bot.user, content="Old rules", edit=AsyncMock(), add_reaction=AsyncMock(),
+            reactions=[SimpleNamespace(emoji=module.ACKNOWLEDGEMENT_EMOJI, me=bot_reacted)],
+        )
         thread.fetch_message.return_value = notice
+        if transient_status is not None:
+            monkeypatch.setattr("src.discord_retry.asyncio.sleep", AsyncMock())
+            error = discord.HTTPException(
+                SimpleNamespace(status=transient_status, reason="Temporarily unavailable", headers={}), "Try later",
+            )
+            thread.fetch_message.side_effect = [error, notice]
         reply = SimpleNamespace(id=thread.id + 1, delete=AsyncMock())
         async def history(**kwargs):
             yield reply
@@ -1902,8 +1913,13 @@ def test_submission_notice_explains_acknowledgement_and_seeds_handshake(monkeypa
         assert "Each extra pick needs one other active capper's approval." in text
         assert "three team plays daily (Eastern)" not in text
         assert len(text.encode("utf-16-le")) // 2 <= 2000
-        notice.add_reaction.assert_awaited_once_with(module.ACKNOWLEDGEMENT_EMOJI)
+        if bot_reacted:
+            notice.add_reaction.assert_not_awaited()
+        else:
+            notice.add_reaction.assert_awaited_once_with(module.ACKNOWLEDGEMENT_EMOJI)
         reply.delete.assert_awaited_once()
+        cog.publisher.staff_alert.assert_not_awaited()
+        forum.create_thread.assert_not_awaited()
     asyncio.run(check())
 
 

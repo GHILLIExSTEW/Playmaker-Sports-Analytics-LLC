@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import discord
+import pytest
 
 import src.play_channel_cleanup as module
 from src.play_channel_cleanup import PlayChannelCleanup
@@ -128,3 +129,37 @@ def test_forum_failure_alerts_once_and_does_not_stop_the_other_forum(monkeypatch
     cog.staff_alert.assert_awaited_once()
     assert cog.staff_alert.call_args.args[0] == "play_channel_cleanup:OFFICIAL_CHANNEL_ID"
     assert "manage_threads" in cog.staff_alert.call_args.args[1]
+
+
+@pytest.mark.parametrize("failure", ["resolve", "history", "delete", "deleted-after-timeout"])
+def test_transient_discord_failures_recover_without_staff_alert(monkeypatch, failure):
+    monkeypatch.setattr("src.discord_retry.asyncio.sleep", AsyncMock())
+    settled = thread(1, 111)
+    channels = {111: forum(111, [settled]), 222: forum(222, [])}
+    cog = make_cog(monkeypatch, channels, [play(1, "win", DEC_14)])
+    error = discord.DiscordServerError(
+        SimpleNamespace(status=503, reason="Service Unavailable", headers={}), "upstream timeout",
+    )
+    if failure == "resolve":
+        cog.resolve_channel.side_effect = [error, channels[111], channels[222]]
+    elif failure == "history":
+        attempts = 0
+
+        async def history(**kwargs):
+            nonlocal attempts
+            attempts += 1
+            yield settled
+            if attempts == 1:
+                raise error
+
+        channels[111].archived_threads = history
+    elif failure == "delete":
+        settled.delete.side_effect = [error, None]
+    else:
+        missing = discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), "Unknown Channel")
+        settled.delete.side_effect = [error, missing]
+
+    asyncio.run(cog.clear_settled_days.coro(cog))
+
+    assert settled.delete.await_count == (2 if failure in {"delete", "deleted-after-timeout"} else 1)
+    cog.staff_alert.assert_not_awaited()

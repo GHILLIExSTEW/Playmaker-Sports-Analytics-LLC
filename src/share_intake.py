@@ -9,6 +9,7 @@ import discord
 from discord.ext import commands, tasks
 
 from src.config import FREE_PLAYS_CHANNEL_ID, GUILD_ID
+from src.discord_retry import read_discord_history, retry_discord
 from src.play_submission import FREE_PLAY_STARTER_DELAYS, UNKNOWN_MESSAGE, PlaySubmission
 from src.services.photo_service import accepted_photo
 from src.services.play_service import PlayService
@@ -159,7 +160,9 @@ class ShareIntake(commands.Cog):
                 raise RuntimeError("Shared inbox creation is uncertain; verify Discord before linking its ID.")
             if saved:
                 try:
-                    thread = await self.resolve_channel(int(saved["thread_id"]), "shared slip inbox", required=True)
+                    thread = await retry_discord(
+                        self.resolve_channel, int(saved["thread_id"]), "shared slip inbox", required=True,
+                    )
                 except (RuntimeError, discord.HTTPException) as exc:
                     cause = exc.__cause__ if isinstance(exc, RuntimeError) else exc
                     if not isinstance(cause, discord.NotFound) or cause.code != 10003:
@@ -175,7 +178,7 @@ class ShareIntake(commands.Cog):
                 if (not isinstance(thread, discord.Thread) or thread.guild.id != GUILD_ID
                         or thread.parent_id != forum.id or thread.owner_id != self.bot.user.id):
                     raise RuntimeError("Saved shared inbox is not the bot-owned post in the ballot forum.")
-                starter = await thread.fetch_message(thread.id)
+                starter = await retry_discord(thread.fetch_message, thread.id)
                 if starter.author.id != self.bot.user.id or not starter.content.startswith("Share one sportsbook"):
                     raise RuntimeError("The saved shared inbox starter could not be verified.")
             else:
@@ -380,8 +383,11 @@ class ShareIntake(commands.Cog):
             return
         try:
             await self.ensure_inbox()
-            inbox = await self.resolve_channel(self.thread_id, "shared slip inbox", required=True)
-            async for message in inbox.history(limit=None, after=discord.Object(id=inbox.id), oldest_first=True):
+            inbox = await retry_discord(self.resolve_channel, self.thread_id, "shared slip inbox", required=True)
+            messages = await read_discord_history(
+                inbox.history, limit=None, after=discord.Object(id=inbox.id), oldest_first=True,
+            )
+            for message in messages:
                 if not message.author.bot and not message.webhook_id:
                     await self.prepare(message)
             rows = await asyncio.to_thread(

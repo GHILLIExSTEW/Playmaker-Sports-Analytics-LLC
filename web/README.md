@@ -93,6 +93,19 @@ and reapplies the table/function access restrictions without dropping data.
 After this migration has been deployed, publish future content updates in a new
 migration rather than modifying an already-applied migration.
 
+## Discord bot recovery
+
+The ballot forum's single pin is reserved for **READ FIRST**; **SHARE SLIPS HERE**
+stays unpinned. Deploy the latest `main` and restart the bot if an older process
+still reports pin-limit error 30047.
+
+Slip discovery, shared-inbox history and settled-play cleanup retry safe Discord
+reads and selected idempotent operations up to twice for rate limits and transient
+server errors, including 503. Retries back off and respect numeric `Retry-After`
+headers; waits above 60 seconds are left to the existing five-minute reconciliation.
+Persistent failures still alert staff. Message/thread creation is not automatically
+retried: uncertain sends require inspection to avoid duplicate slips or prompts.
+
 ## NFL Matchup Lab
 
 NFL Matchup Lab (`/nfl/lab`) and Data Models (`/models`) require verified
