@@ -1,0 +1,198 @@
+import asyncio
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import discord
+import pytest
+
+import src.share_intake as module
+
+
+URL = "https://sportsbook.fanduel.com/addToBetslip?shareCode=abc123"
+
+
+def source(*, content=URL, snapshots=(), attachments=(), embeds=()):
+    return SimpleNamespace(
+        id=500, author=SimpleNamespace(id=42, bot=False), content=content,
+        message_snapshots=list(snapshots), attachments=list(attachments), embeds=list(embeds),
+        created_at=datetime.now(timezone.utc), jump_url="https://discord.com/channels/1/100/500",
+    )
+
+
+def test_shared_content_accepts_forwarded_embed_url_and_image():
+    image = SimpleNamespace(content_type="image/png", size=100)
+    snapshot = SimpleNamespace(content="", attachments=[image], embeds=[SimpleNamespace(url=URL)])
+    text, images = module.shared_content(source(content="", snapshots=[snapshot]))
+    assert text == URL
+    assert images == [image]
+
+
+@pytest.mark.parametrize("message", [
+    source(content=""),
+    source(content=URL, snapshots=[SimpleNamespace(content="", attachments=[], embeds=[])] * 2),
+    source(content="", attachments=[SimpleNamespace(content_type="text/plain", size=10)]),
+    source(content="https://example.com/not-a-slip"),
+])
+def test_shared_content_rejects_unusable_or_multiple_shares(message):
+    with pytest.raises(ValueError):
+        module.shared_content(message)
+
+
+@pytest.mark.parametrize("kind", ["official", "free"])
+def test_submit_routes_once_and_keeps_author(monkeypatch, kind):
+    monkeypatch.setattr(module, "GUILD_ID", 123)
+    monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 300)
+    entry = {
+        "message_id": "500", "thread_id": "100", "author_id": "42", "state": "ready", "prompt_id": "600",
+    }
+    monkeypatch.setattr(module, "get_entry", lambda _: entry.copy())
+
+    def update(_, values, expected):
+        if any(entry.get(key) != value for key, value in expected.items()):
+            return False
+        entry.update(values)
+        return True
+
+    monkeypatch.setattr(module, "update_entry", update)
+    inbox = Mock(spec=discord.Thread)
+    inbox.id = 100
+    original = source()
+    prompt = SimpleNamespace(edit=AsyncMock())
+    inbox.fetch_message = AsyncMock(side_effect=lambda message_id: original if message_id == 500 else prompt)
+    forum = Mock(spec=discord.ForumChannel)
+    forum.guild = SimpleNamespace(id=123)
+    new_thread = SimpleNamespace(id=700, jump_url="https://discord.com/channels/123/700")
+    forum.create_thread = AsyncMock(return_value=SimpleNamespace(thread=new_thread))
+    reviews = SimpleNamespace(
+        submission_notice_ready=True, channel=AsyncMock(return_value=forum),
+        has_submission_acknowledgement=AsyncMock(return_value=True),
+    )
+    bot = Mock()
+    bot.get_cog.return_value = reviews
+    resolve = AsyncMock(side_effect=lambda channel_id, *args, **kwargs: inbox if channel_id == 100 else forum)
+    cog = module.ShareIntake(
+        bot, resolve_channel=resolve, staff_alert=AsyncMock(), get_testing=lambda: False,
+        is_tracked_operator=lambda _: True,
+    )
+    cog.thread_id = 100
+    cog.dispatch = AsyncMock()
+    author = SimpleNamespace(id=42)
+    interaction = SimpleNamespace(
+        guild_id=123, channel_id=100, user=author, followup=SimpleNamespace(send=AsyncMock()),
+    )
+
+    async def check():
+        await cog.submit(interaction, 500, kind, "1.25")
+        with pytest.raises(ValueError, match="already been processed"):
+            await cog.submit(interaction, 500, kind, "1.25")
+
+    asyncio.run(check())
+    assert entry["state"] == "created" and entry["kind"] == kind
+    forum.create_thread.assert_awaited_once()
+    assert forum.create_thread.await_args.kwargs["name"] == "1.25u Shared slip"
+    assert forum.create_thread.await_args.kwargs["content"] == URL
+    cog.dispatch.assert_awaited_once_with("500", 700, kind, author)
+    assert reviews.has_submission_acknowledgement.await_count == (1 if kind == "official" else 0)
+    prompt.edit.assert_awaited_once()
+
+
+def test_submit_refuses_other_user_and_invalid_stake(monkeypatch):
+    monkeypatch.setattr(module, "GUILD_ID", 123)
+    monkeypatch.setattr(module, "get_entry", lambda _: {
+        "message_id": "500", "thread_id": "100", "author_id": "42", "state": "ready", "prompt_id": "600",
+    })
+    cog = module.ShareIntake(
+        Mock(), resolve_channel=AsyncMock(), staff_alert=AsyncMock(), get_testing=lambda: False,
+        is_tracked_operator=lambda _: True,
+    )
+    interaction = SimpleNamespace(guild_id=123, channel_id=100, user=SimpleNamespace(id=43))
+    with pytest.raises(ValueError):
+        asyncio.run(cog.submit(interaction, 500, "official", "1.5"))
+    with pytest.raises(ValueError):
+        asyncio.run(cog.submit(interaction, 500, "free", "2"))
+    cog.resolve_channel.assert_not_awaited()
+
+
+def test_free_dispatch_retries_unreadable_starter(monkeypatch):
+    monkeypatch.setattr(module, "FREE_PLAY_STARTER_DELAYS", (0, 0))
+    states = []
+    monkeypatch.setattr(module, "update_entry", lambda _, values, expected: states.append(values) or True)
+    bot = Mock(user=SimpleNamespace(id=1))
+    submission = Mock(spec=module.PlaySubmission)
+    submission.handle_message = AsyncMock()
+    bot.get_cog.return_value = submission
+    thread = Mock(spec=discord.Thread)
+    response = Mock(status=404, reason="Not Found")
+    not_ready = discord.NotFound(response, {"code": 10008, "message": "Unknown Message"})
+    starter = SimpleNamespace(author=SimpleNamespace(id=1))
+    thread.fetch_message = AsyncMock(side_effect=[not_ready, starter])
+    cog = module.ShareIntake(
+        bot, resolve_channel=AsyncMock(return_value=thread), staff_alert=AsyncMock(),
+        get_testing=lambda: False, is_tracked_operator=lambda _: True,
+    )
+    author = SimpleNamespace(id=42)
+    asyncio.run(cog.dispatch("500", 700, "free", author))
+    assert thread.fetch_message.await_count == 2
+    submission.handle_message.assert_awaited_once_with(starter, shared_author=author)
+    assert states == [{"dispatch_state": "sending"}, {"dispatch_state": "done"}]
+
+
+def test_inbox_is_created_once_and_pinned(monkeypatch):
+    monkeypatch.setattr(module, "GUILD_ID", 123)
+    thread = Mock(spec=discord.Thread)
+    thread.id = 100
+    thread.archived = False
+    thread.flags = SimpleNamespace(pinned=False)
+    thread.edit = AsyncMock()
+    starter = SimpleNamespace(content=module.INBOX_TEXT)
+    forum = Mock(spec=discord.ForumChannel)
+    forum.id = 200
+    forum.create_thread = AsyncMock(return_value=SimpleNamespace(thread=thread, message=starter))
+    reviews = SimpleNamespace(channel=AsyncMock(return_value=forum))
+    bot = Mock(user=SimpleNamespace(id=1))
+    bot.get_cog.return_value = reviews
+    store = Mock()
+    store.select.return_value = SimpleNamespace(data=[])
+    store.update.return_value = SimpleNamespace(data=[{"thread_id": "100"}])
+    monkeypatch.setattr(module, "supabase_service", store)
+    monkeypatch.setattr(module, "claim", lambda *args: True)
+    cog = module.ShareIntake(
+        bot, resolve_channel=AsyncMock(), staff_alert=AsyncMock(),
+        get_testing=lambda: False, is_tracked_operator=lambda _: True,
+    )
+    asyncio.run(cog.ensure_inbox())
+    assert cog.thread_id == 100
+    assert forum.create_thread.await_args.kwargs["name"] == module.INBOX_TITLE
+    thread.edit.assert_awaited_once()
+
+
+def test_repeated_message_delivery_creates_only_one_prompt(monkeypatch):
+    state = {}
+    def claim(_, values, key):
+        if state:
+            return False
+        state.update(values)
+        return True
+
+    def update(_, values, expected):
+        if any(state.get(key) != value for key, value in expected.items()):
+            return False
+        state.update(values)
+        return True
+
+    monkeypatch.setattr(module, "claim", claim)
+    monkeypatch.setattr(module, "update_entry", update)
+    cog = module.ShareIntake(
+        Mock(), resolve_channel=AsyncMock(), staff_alert=AsyncMock(),
+        get_testing=lambda: False, is_tracked_operator=lambda _: True,
+    )
+    message = source()
+    message.channel = SimpleNamespace(id=100, send=AsyncMock(return_value=SimpleNamespace(id=600)))
+
+    async def check():
+        await asyncio.gather(cog.prepare(message), cog.prepare(message))
+
+    asyncio.run(check())
+    message.channel.send.assert_awaited_once()
+    assert state["state"] == "ready" and state["prompt_id"] == "600"

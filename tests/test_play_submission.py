@@ -352,6 +352,43 @@ def test_shared_free_play_waits_for_matching_preview_and_keeps_it_through_confir
     cog.staff_alert.assert_not_awaited()
 
 
+def test_bot_created_free_play_credits_shared_author_and_stake(monkeypatch):
+    monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 303)
+    cog = submission()
+    source = message()
+    source.author = SimpleNamespace(id=1, bot=True)
+    source.webhook_id = None
+    source.channel = Mock(spec=discord.Thread, id=source.id, parent_id=303)
+    source.channel.name = "0.75u Shared slip"
+    cog.images.extract_play.return_value = parsed()
+    author = SimpleNamespace(id=42, bot=False, mention="<@42>")
+    asyncio.run(cog.handle_message(source, shared_author=author))
+    view = source.channel.send.await_args.kwargs["view"]
+    assert view.owner_id == 42
+    assert view.parsed["units"] == 0.75
+    assert view.parsed["shared_intake"] is True
+
+
+def test_shared_free_play_binds_record_before_publication(monkeypatch):
+    monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 303)
+    events = []
+    monkeypatch.setattr(
+        module, "bind_shared_free_play",
+        lambda thread_id, author_id, play_id: events.append(("bind", thread_id, author_id, play_id)) or True,
+    )
+    cog = submission()
+    cog.official.create_play_record.return_value = {"play_id": 7}
+    cog.publish_play.side_effect = lambda *args: events.append(("publish",)) or SimpleNamespace(
+        id=101, channel=SimpleNamespace(id=101),
+    )
+    thread = Mock(spec=discord.Thread, id=8, parent_id=303)
+    interaction = request()
+    interaction.channel, interaction.channel_id = thread, 8
+    view = module.ConfirmImageView(cog, 42, {**parsed(), "units": 1, "shared_intake": True}, 8)
+    asyncio.run(view.confirm.callback(interaction))
+    assert events == [("bind", 8, 42, 7), ("publish",)]
+
+
 @pytest.mark.parametrize("readable", [True, False])
 def test_free_forum_thread_create_waits_for_late_starter(monkeypatch, readable):
     monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 303)

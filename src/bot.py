@@ -22,6 +22,7 @@ from src.services.model_projection_service import model_projection_service
 from src.services.capper_tracking_settings_service import capper_tracking_settings
 from src.play_submission import PlaySubmission
 from src.capper_slip_reviews import CapperSlipReviews
+from src.share_intake import ShareIntake
 from src.bang_notifications import BangNotifications
 from src.play_channel_cleanup import PlayChannelCleanup
 from src.research_workspace import ResearchWorkspace
@@ -145,6 +146,10 @@ class OfficialBot(commands.Bot):
             is_tracked_operator=is_tracked_operator, staff_alert=send_staff_alert,
             get_testing=get_testing_enabled, tracked_operators=tracked_operator_ids,
             request_insight=send_insight_request, publish_free_play=publish_capper_free_play,
+        ))
+        await self.add_cog(ShareIntake(
+            self, resolve_channel=resolve_channel, staff_alert=send_staff_alert,
+            get_testing=get_testing_enabled, is_tracked_operator=is_tracked_operator,
         ))
         await self.add_cog(Reporting(
             self,

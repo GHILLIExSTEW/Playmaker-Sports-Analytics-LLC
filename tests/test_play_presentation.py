@@ -417,6 +417,28 @@ def test_direct_free_play_prepares_images_then_deletes_and_creates_new_webhook_t
     presentation.staff_alert.assert_not_awaited()
 
 
+@pytest.mark.parametrize("verified", [True, False])
+def test_bot_created_free_play_requires_matching_shared_author(existing_free_play, monkeypatch, verified):
+    presentation, thread, starter, _, card = existing_free_play
+    thread.owner_id = presentation.bot.user.id
+    play = presentation.official.get_play_for_message.return_value
+    play.update(message_id=None, legs=1, leg_records=[{"selection": "Home ML", "odds": 150}])
+    monkeypatch.setattr(module, "shared_entry", lambda _: {
+        "kind": "free", "author_id": "42" if verified else "84",
+    })
+    if verified:
+        result = asyncio.run(presentation.replace_free_play_post(
+            thread, starter.author, play, module.build_play_embed(play),
+        ))
+        assert result is card
+    else:
+        with pytest.raises(ValueError, match="original capper"):
+            asyncio.run(presentation.replace_free_play_post(
+                thread, starter.author, play, module.build_play_embed(play),
+            ))
+        thread.delete.assert_not_awaited()
+
+
 @pytest.mark.parametrize("settled,webhook", [(False, False), (True, True)])
 def test_existing_free_play_replaces_entire_post_without_repinging(existing_free_play, settled, webhook):
     presentation, thread, starter, old, card = existing_free_play

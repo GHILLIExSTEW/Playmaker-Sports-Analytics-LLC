@@ -21,6 +21,7 @@ from src.services.play_features_service import PlayFeaturesService
 from src.services.play_service import PlayService
 from src.services.sportsbook_share import SportsbookShare
 from src.services.unabated import find_sportsbooks
+from src.share_source import shared_entry
 from src.services.play_card_service import (
     CARD_PREFIX, FORUM_PREVIEW_SIZE, MATCHUP_PREFIX, download_artwork, play_card_service,
 )
@@ -382,9 +383,13 @@ class PlayPresentation(commands.Cog):
         *, slip: bytes | None = None, starter: discord.Message | None = None, old: discord.Message | None = None,
     ) -> discord.Message:
         forum = thread.parent
+        owner_matches = thread.owner_id == author.id
+        if not owner_matches and self.bot.user is not None and thread.owner_id == self.bot.user.id:
+            entry = await asyncio.to_thread(shared_entry, thread.id)
+            owner_matches = bool(entry and entry["kind"] == "free" and entry["author_id"] == str(author.id))
         if (
             not isinstance(forum, discord.ForumChannel) or forum.id != FREE_PLAYS_CHANNEL_ID
-            or thread.owner_id != author.id or author.bot or play["tracking_scope"] != "capper"
+            or not owner_matches or author.bot or play["tracking_scope"] != "capper"
             or play["free_play_thread_id"] != str(thread.id) or thread.archived or thread.locked or self.get_testing()
         ):
             raise ValueError("Only the original capper's active Free Plays post can be replaced.")

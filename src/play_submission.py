@@ -22,6 +22,7 @@ from src.services.image_play_service import BallotUnreadable, ImagePlayService, 
 from src.services.official_play_service import OfficialPlayService
 from src.services.play_service import MAX_FREE_PLAY_UNITS, PlayService
 from src.services.sportsbook_share import SportsbookShare, extract_shared_play, slip_image, sportsbook_share
+from src.share_source import SharedSource, bind_shared_free_play, cancel_shared_slip
 
 logger = logging.getLogger("official_play_bot")
 
@@ -160,8 +161,10 @@ class PlaySubmission(commands.Cog):
             f"{sum(FREE_PLAY_STARTER_DELAYS):g}s. If the capper got no review prompt, ask them to make a new post.",
         )
 
-    async def handle_message(self, message: discord.Message) -> bool:
+    async def handle_message(self, message: discord.Message, *, shared_author: discord.Member | None = None) -> bool:
         """Return whether this message consumes routing; prefix commands stay in the bot."""
+        if shared_author is not None:
+            message = SharedSource(message, shared_author)
         if message.author.bot or getattr(message, "webhook_id", None) or not message.guild:
             return True
         if self.get_testing() and TEST_CHANNEL_ID and message.channel.id == TEST_CHANNEL_ID:
@@ -222,6 +225,10 @@ class PlaySubmission(commands.Cog):
             else:
                 parsed = require_leg_odds(await asyncio.to_thread(self.images.extract_play, images[0].url, text))
                 parsed["image_url"] = images[0].url
+                if shared_author is not None:
+                    parsed["units"] = ImagePlayService.extract_units_from_text(message.channel.name)
+            if shared_author is not None:
+                parsed["shared_intake"] = True
         except Exception as exc:
             logger.exception("automatic_image_extract_failed message=%s", message.id)
             # This channel is public: give the author something actionable, keep provider
@@ -509,6 +516,10 @@ class ConfirmImageView(discord.ui.View):
             if free_post:
                 # Once saved, a failed send needs reconciliation, not another confirmation.
                 self.stop()
+                if self.parsed.get("shared_intake") and not await asyncio.to_thread(
+                    bind_shared_free_play, interaction.channel_id, interaction.user.id, int(payload["play_id"]),
+                ):
+                    raise RuntimeError("The shared Free Play could not be linked to its intake message.")
                 payload["free_play_thread_id"] = str(interaction.channel_id)
                 if isinstance(self.parsed.get("sportsbook_share"), SportsbookShare):
                     payload["sportsbook_share"] = self.parsed["sportsbook_share"]
@@ -569,6 +580,29 @@ class ConfirmImageView(discord.ui.View):
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if self.recording:
+            await interaction.response.send_message("This play is already being recorded.", ephemeral=True)
+            return
+        if self.parsed.get("shared_intake"):
+            await interaction.response.defer(ephemeral=True)
+            try:
+                cancelled = await asyncio.to_thread(cancel_shared_slip, interaction.channel_id, interaction.user.id)
+                if not cancelled:
+                    raise RuntimeError("The shared intake cancellation could not be verified.")
+                await interaction.message.edit(content="Image import cancelled.", embed=None, view=None)
+            except Exception as exc:
+                logger.exception("shared_free_play_cancel_failed thread=%s", interaction.channel_id)
+                await self.submission.staff_alert(
+                    f"shared_slip_cancel:{interaction.channel_id}",
+                    f"Shared Free Play cancellation needs reconciliation: {str(exc)[:800]}",
+                )
+                await interaction.followup.send(
+                    "The shared submission could not be cancelled. Staff have been alerted.", ephemeral=True,
+                )
+                return
+            await interaction.followup.send("Shared submission cancelled.", ephemeral=True)
+            self.stop()
+            return
         await interaction.response.edit_message(content="Image import cancelled.", embed=None, view=None)
         self.stop()
 

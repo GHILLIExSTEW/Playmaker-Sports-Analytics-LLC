@@ -1341,6 +1341,60 @@ def test_forum_discovery_reads_only_new_starter_slips(monkeypatch):
     cog.intake.assert_awaited_once_with(thread.fetch_message.return_value, thread.fetch_message.return_value.attachments)
 
 
+def test_bot_created_shared_ballot_uses_verified_submitter(monkeypatch):
+    cog, _, _ = make_cog(monkeypatch)
+    forum, thread = forum_channel(), review_thread()
+    member = SimpleNamespace(id=42, bot=False)
+    forum.guild.get_member.return_value = member
+    thread.fetch_message.return_value = SimpleNamespace(
+        created_at=datetime.now(timezone.utc), author=SimpleNamespace(id=1, bot=True),
+        attachments=[SimpleNamespace(content_type="image/png")],
+    )
+    monkeypatch.setattr(module, "shared_entry", lambda _: {"kind": "official", "author_id": "42"})
+    cog.intake = AsyncMock()
+    asyncio.run(cog.discover_thread(forum, thread, since=datetime(2026, 1, 1, tzinfo=timezone.utc)))
+    source = cog.intake.await_args.args[0]
+    assert source.author is member
+    assert source.message is thread.fetch_message.return_value
+    cog.has_submission_acknowledgement.assert_awaited_once_with(42)
+
+
+def test_bot_created_ballot_without_verified_share_is_ignored(monkeypatch):
+    cog, _, _ = make_cog(monkeypatch)
+    forum, thread = forum_channel(), review_thread()
+    thread.fetch_message.return_value = SimpleNamespace(
+        created_at=datetime.now(timezone.utc), author=SimpleNamespace(id=1, bot=True),
+    )
+    monkeypatch.setattr(module, "shared_entry", lambda _: None)
+    cog.intake = AsyncMock()
+    asyncio.run(cog.discover_thread(forum, thread, since=datetime(2026, 1, 1, tzinfo=timezone.utc)))
+    cog.intake.assert_not_awaited()
+
+
+def test_shared_ballot_verifies_bot_starter_and_submitter_before_publication(monkeypatch):
+    cog, _, _ = make_cog(monkeypatch)
+    thread = review_thread()
+    thread.guild = SimpleNamespace(get_member=Mock(return_value=SimpleNamespace(id=42)), fetch_member=AsyncMock())
+    starter = SimpleNamespace(
+        author=SimpleNamespace(id=1), content="slip", edited_at=None, attachments=[],
+    )
+    thread.fetch_message.return_value = starter
+    row = saved_row()
+    row["review"].update(source_discord_author_id="1", source_text="slip", attachment_ids=[])
+    entry = {"kind": "official", "author_id": "42"}
+    monkeypatch.setattr(module, "shared_entry", lambda _: entry)
+
+    async def check():
+        assert await CapperSlipReviews.valid_source(cog, thread, row)
+        cog.valid_source = AsyncMock(return_value=True)
+        result = await cog.publishing_source(thread, row)
+        assert result.author.id == 42 and result.message is starter
+        entry["author_id"] = "43"
+        assert not await CapperSlipReviews.valid_source(cog, thread, row)
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("acknowledged", [False, True])
 def test_submission_acknowledgement_is_required_before_image_intake(monkeypatch, acknowledged):
     async def check():

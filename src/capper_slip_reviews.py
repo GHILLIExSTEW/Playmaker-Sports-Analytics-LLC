@@ -29,6 +29,7 @@ from src.services.official_play_service import OfficialPlayService
 from src.services.play_service import MAX_FREE_PLAY_UNITS, PlayService
 from src.services.sportsbook_share import extract_shared_play, slip_image, sportsbook_share
 from src.services.supabase_service import supabase_service
+from src.share_source import SharedSource, cancel_shared_slip, shared_entry
 from src.capper_review_records import ReviewRecords
 from src.services.slip_review_service import (
     SlipReviewStore, confirmed_entry_payout, confirmed_legs, friendly_time, parse_cutoff,
@@ -1094,6 +1095,17 @@ class CapperSlipReviews(commands.Cog):
         except discord.NotFound:
             return False
         saved = row["review"]
+        if saved.get("source_discord_author_id"):
+            entry = await asyncio.to_thread(shared_entry, channel.id)
+            if (
+                not entry or entry["kind"] != "official"
+                or entry["author_id"] != saved["author_id"]
+                or str(message.author.id) != saved["source_discord_author_id"]
+                or self.bot.user is None or message.author.id != self.bot.user.id
+            ):
+                return False
+        elif str(message.author.id) != saved["author_id"]:
+            return False
         if saved.get("shared_slip"):
             try:
                 share = sportsbook_share(
@@ -1104,11 +1116,20 @@ class CapperSlipReviews(commands.Cog):
             if share is None or share.url != saved.get("sportsbook_share_url"):
                 return False
         return (
-            str(message.author.id) == saved["author_id"]
-            and message.content == saved["source_text"]
+            message.content == saved["source_text"]
             and (message.edited_at.isoformat() if message.edited_at else None) == saved["source_edited_at"]
             and [str(item.id) for item in message.attachments] == saved["attachment_ids"]
         )
+
+    async def publishing_source(self, channel, row: dict):
+        message = await channel.fetch_message(int(row["message_id"]))
+        if not row["review"].get("source_discord_author_id"):
+            return message
+        if not await self.valid_source(channel, row):
+            raise ValueError("The shared slip or its author could not be verified.")
+        author_id = int(row["review"]["author_id"])
+        author = channel.guild.get_member(author_id) or await channel.guild.fetch_member(author_id)
+        return SharedSource(message, author)
 
     async def discover(self, channel) -> None:
         if isinstance(channel, discord.ForumChannel):
@@ -1200,9 +1221,23 @@ class CapperSlipReviews(commands.Cog):
             scan = await asyncio.to_thread(self.store.scan_state)
             since = review_time(scan["started_at"])
         message = await thread.fetch_message(thread.id)
-        if message.created_at < since or message.author.bot:
+        if message.created_at < since:
             return
-        member = forum.guild.get_member(message.author.id) or await forum.guild.fetch_member(message.author.id)
+        if message.author.bot:
+            if self.bot.user is None or message.author.id != self.bot.user.id:
+                return
+            sharing = self.bot.get_cog("ShareIntake")
+            if sharing is None or sharing.thread_id is None:
+                return
+            entry = await asyncio.to_thread(shared_entry, thread.id)
+            if not entry or entry["kind"] != "official":
+                return
+            author_id = int(entry["author_id"])
+        else:
+            author_id = message.author.id
+        member = forum.guild.get_member(author_id) or await forum.guild.fetch_member(author_id)
+        if message.author.bot:
+            message = SharedSource(message, member)
         if not self.publisher.is_tracked_operator(member):
             return
         notice_id = self.notice_thread_id
@@ -1313,6 +1348,8 @@ class CapperSlipReviews(commands.Cog):
                 "slip_base64": encoded,
                 "image_filename": f"slip-{message.id}.png",
             }
+            if isinstance(message, SharedSource):
+                review["source_discord_author_id"] = str(message.message.author.id)
             if share:
                 review["shared_slip"] = True
                 review["sportsbook_share_url"] = share.url
@@ -1523,7 +1560,7 @@ class CapperSlipReviews(commands.Cog):
         else:
             embed.title = "Review locked - publishing"
             await self.edit_prompt(channel, prompt, final=False, embed=embed, view=None)
-            source = await channel.fetch_message(message_id)
+            source = await self.publishing_source(channel, row)
             payload = await self.publisher.publish_approved(
                 source, row["review"]["parsed"], decision,
                 slip=base64.b64decode(row["review"]["slip_base64"], validate=True),
@@ -1583,7 +1620,7 @@ class CapperSlipReviews(commands.Cog):
             raise RuntimeError("The objective review returned an unknown final outcome.")
         embed.title = "Rules met - publishing official pick"
         await self.edit_prompt(channel, prompt, embed=embed, view=None)
-        source = await channel.fetch_message(message_id)
+        source = await self.publishing_source(channel, row)
         payload = await self.publisher.publish_approved(
             source, row["review"]["parsed"], decision,
             slip=base64.b64decode(row["review"]["slip_base64"], validate=True),
@@ -2078,6 +2115,17 @@ class CapperSlipReviews(commands.Cog):
                     raise ValueError("Only the author can cancel their review.")
                 if not await asyncio.to_thread(self.store.cancel, message_id, interaction.user.id):
                     raise ValueError("The review is already locked or closed; it cannot be cancelled.")
+                if row["review"].get("source_discord_author_id"):
+                    try:
+                        cancelled = await asyncio.to_thread(cancel_shared_slip, interaction.channel_id, interaction.user.id)
+                        if not cancelled:
+                            raise RuntimeError("Shared intake cancellation could not be verified.")
+                    except Exception as exc:
+                        await self.publisher.staff_alert(
+                            f"shared_slip_cancel:{interaction.channel_id}",
+                            f"Ballot {message_id} was cancelled but its shared intake needs reconciliation: {str(exc)[:800]}",
+                        )
+                        raise RuntimeError("Review cancelled, but shared intake cleanup needs staff attention.") from exc
                 await interaction.message.edit(content="Review cancelled by its author.", view=None)
                 result = (
                     "Review cancelled. No official pick will be published, and its plays "
