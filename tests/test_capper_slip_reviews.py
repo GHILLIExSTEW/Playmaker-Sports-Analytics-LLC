@@ -1895,6 +1895,7 @@ def test_submission_notice_explains_acknowledgement_and_seeds_handshake(monkeypa
         assert f"Do not submit in <#{module.OFFICIAL_CHANNEL_ID}>" in text
         assert "The bot creates a thread there for each approved pick" in text
         assert "Confirm play details" in text and "Open form" in text
+        assert "SHARE SLIPS HERE" in text
         assert "1.5u Lakers ML" in text and "title stake" in text
         assert "the body may be blank" in text
         assert "first 3 official picks per Eastern day (4 for" in text

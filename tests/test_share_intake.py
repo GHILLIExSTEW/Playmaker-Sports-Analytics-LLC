@@ -138,7 +138,7 @@ def test_free_dispatch_retries_unreadable_starter(monkeypatch):
     assert states == [{"dispatch_state": "sending"}, {"dispatch_state": "done"}]
 
 
-def test_inbox_is_created_once_and_pinned(monkeypatch):
+def test_inbox_is_created_without_using_the_forums_only_pin(monkeypatch):
     monkeypatch.setattr(module, "GUILD_ID", 123)
     thread = Mock(spec=discord.Thread)
     thread.id = 100
@@ -164,7 +164,39 @@ def test_inbox_is_created_once_and_pinned(monkeypatch):
     asyncio.run(cog.ensure_inbox())
     assert cog.thread_id == 100
     assert forum.create_thread.await_args.kwargs["name"] == module.INBOX_TITLE
-    thread.edit.assert_awaited_once()
+    thread.edit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("archived", [False, True])
+def test_existing_unpinned_inbox_is_reused_and_reopened(monkeypatch, archived):
+    monkeypatch.setattr(module, "GUILD_ID", 123)
+    thread = Mock(spec=discord.Thread)
+    thread.id, thread.parent_id, thread.owner_id = 100, 200, 1
+    thread.guild = SimpleNamespace(id=123)
+    thread.archived = archived
+    thread.flags = SimpleNamespace(pinned=False)
+    starter = SimpleNamespace(author=SimpleNamespace(id=1), content=module.INBOX_TEXT)
+    thread.fetch_message = AsyncMock(return_value=starter)
+    thread.edit = AsyncMock(return_value=thread)
+    forum = Mock(spec=discord.ForumChannel)
+    forum.id = 200
+    forum.create_thread = AsyncMock()
+    bot = Mock(user=SimpleNamespace(id=1))
+    bot.get_cog.return_value = SimpleNamespace(channel=AsyncMock(return_value=forum))
+    store = Mock()
+    store.select.return_value = SimpleNamespace(data=[{"thread_id": "100"}])
+    monkeypatch.setattr(module, "supabase_service", store)
+    cog = module.ShareIntake(
+        bot, resolve_channel=AsyncMock(return_value=thread), staff_alert=AsyncMock(),
+        get_testing=lambda: False, is_tracked_operator=lambda _: True,
+    )
+    asyncio.run(cog.ensure_inbox())
+    assert cog.thread_id == 100
+    forum.create_thread.assert_not_awaited()
+    if archived:
+        thread.edit.assert_awaited_once_with(archived=False, reason="Keep shared slip inbox available")
+    else:
+        thread.edit.assert_not_awaited()
 
 
 def test_repeated_message_delivery_creates_only_one_prompt(monkeypatch):

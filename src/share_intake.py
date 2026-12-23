@@ -198,8 +198,6 @@ class ShareIntake(commands.Cog):
                 thread = await thread.edit(archived=False, reason="Keep shared slip inbox available")
             if starter.content != INBOX_TEXT:
                 await starter.edit(content=INBOX_TEXT, allowed_mentions=discord.AllowedMentions.none())
-            if not thread.flags.pinned:
-                await thread.edit(pinned=True, reason="Keep shared slip inbox available")
             self.thread_id = thread.id
 
     @commands.Cog.listener()

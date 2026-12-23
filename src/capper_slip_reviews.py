@@ -50,6 +50,7 @@ SUBMISSION_NOTICE = (
     "Unacknowledged posts are deleted. React here and repost.\n"
     f"2. Create **one post per slip** in <#{CAPPER_BALLOT_CHANNEL_ID}>. Put stake in title (e.g. 1.5u Lakers ML). "
     "Attach one JPEG, PNG or WebP (10 MB max); the body may be blank. Optional: one sportsbook link with image/full preview. "
+    "Or use **SHARE SLIPS HERE**. "
     "Members see it. Hide names, IDs, balances and barcodes.\n"
     "3. In your post, tap **Confirm play details**, then **Open form** within 3 minutes. "
     "Check every leg, odds and earliest start time. Your title stake (1u-3u, 0.25u steps) is pre-filled. "
@@ -68,7 +69,7 @@ SUBMISSION_NOTICE = (
     "go to Unabated/Gambly for book buttons; odds may differ. "
     "At 3 AM Eastern, completed reviews move to private owner "
     "records and are deleted here. Unresolved records stay protected. Archives expire 365 days after resolution. "
-    "Capper, bet, approval and result summaries remain for stats. Discord and processor backups or others' copies may persist.\n"
+    "Capper, bet, approval and result summaries remain for stats. Backups and others' copies may persist.\n"
     "Access, corrections or deletion: contact the owner or support@playmakersportsanalytics.com."
 )
 
