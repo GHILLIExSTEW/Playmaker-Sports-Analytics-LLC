@@ -33,7 +33,7 @@ BOOKS = {
     "share.hardrock.bet": "Hard Rock Bet",
 }
 SHARE_PATH = re.compile(
-    r"/(?:social/post|share(?:[-_]?(?:bet|slip))?|shared[-_]?bet|(?:addto)?betslip|bet[-_]?share)(?:/([\w/-]+))?/?$",
+    r"/(?:social/post|share(?:[-_]?(?:my[-_]?)?(?:bet|slip))?|shared[-_]?bet|(?:addto)?betslip|bet[-_]?share)(?:/([\w/-]+))?/?$",
     re.IGNORECASE,
 )
 FULL_SLIP = "I couldn't verify every leg from this share. Attach a full slip showing all selections and odds."
@@ -63,7 +63,10 @@ def sportsbook_share(text: str, embedded_urls: Iterable[str | None] = ()) -> Spo
         raise ValueError("Use the sportsbook's original HTTPS share link.") from None
     host = parts.netloc.lower()
     book = BOOKS.get(host)
-    if re.fullmatch(r"sports\.[a-z]{2}\.betmgm\.com", host):
+    if (
+        host in {"betmgm.com", "www.betmgm.com", "sports.betmgm.com"}
+        or re.fullmatch(r"(?:sports\.[a-z]{2}|[a-z]{2}|www\.[a-z]{2})\.betmgm\.com", host)
+    ):
         book = "BetMGM"
     if re.fullmatch(r"[a-z]{2}\.bet365\.com", host):
         book = "bet365"

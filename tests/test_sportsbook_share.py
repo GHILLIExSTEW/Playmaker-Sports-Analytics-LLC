@@ -15,6 +15,8 @@ DK = "https://sportsbook.draftkings.com/social/post/12345678-1234-4567-89ab-1234
     ("DraftKings", DK),
     ("FanDuel", "https://account.sportsbook.fanduel.com/sportsbook/addToBetslip?marketId[0]=42.1&selectionId[0]=12"),
     ("BetMGM", "https://sports.nj.betmgm.com/en/sports?options=123-456-789"),
+    ("BetMGM", "https://www.ma.betmgm.com/en/sports/share-my-bet/f24c1d3f1"),
+    ("BetMGM", "https://ma.betmgm.com/en/sports/share-my-bet/f24c1d3f1"),
 ])
 def test_share_keeps_the_original_deep_link(book, url):
     share = sportsbook_share(f"Check out my bet!\n<{url}>")
