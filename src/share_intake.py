@@ -11,6 +11,7 @@ from discord.ext import commands, tasks
 from src.config import FREE_PLAYS_CHANNEL_ID, GUILD_ID
 from src.discord_retry import read_discord_history, retry_discord
 from src.capper_slip_reviews import SlipConfirmation
+from src.interaction_views import PreparedModalView
 from src.play_submission import FREE_PLAY_STARTER_DELAYS, UNKNOWN_MESSAGE, PlaySubmission
 from src.services.photo_service import accepted_photo
 from src.services.play_service import PlayService
@@ -72,6 +73,13 @@ def shared_confirm_view(message_id: int, thread_id: int) -> discord.ui.View:
     return view
 
 
+def normalize_shared_units(units_text: str) -> str:
+    text = units_text.strip().lower()
+    if text.endswith("u"):
+        text = text[:-1].strip()
+    return text
+
+
 def shared_content(message) -> tuple[str, list]:
     snapshots = list(message.message_snapshots)
     if len(snapshots) > 1:
@@ -106,7 +114,7 @@ class SharedStakeModal(discord.ui.Modal, title="Choose your stake"):
         self.cog, self.message_id, self.kind = cog, message_id, kind
         self.units = discord.ui.TextInput(
             label="Official: 1–3u" if kind == "official" else "Free Play: up to 1.5u",
-            placeholder="For example: 1.5", min_length=1, max_length=6,
+            placeholder="For example: 1.5 (enter only the number)", min_length=1, max_length=6,
         )
         self.add_item(self.units)
 
@@ -283,22 +291,38 @@ class ShareIntake(commands.Cog):
                         "Only the submitting capper can confirm this shared slip.", ephemeral=True,
                     )
                     return
+                await interaction.response.defer(ephemeral=True)
                 reviews = self.bot.get_cog("CapperSlipReviews")
                 if reviews is None:
-                    await interaction.response.send_message(
+                    await interaction.followup.send(
                         "The slip review is unavailable. Try again in a moment.", ephemeral=True,
                     )
                     return
-                row = await asyncio.to_thread(reviews.store.get, thread_id)
-                if (not row or row["state"] != "pending"
-                        or row.get("event_starts_at") is not None
-                        or str(row["review"]["author_id"]) != str(interaction.user.id)):
-                    await interaction.response.send_message(
-                        "The slip is still preparing or has already been confirmed.", ephemeral=True,
+                row = None
+                for _ in range(8):
+                    candidate = await asyncio.to_thread(reviews.store.get, thread_id)
+                    if candidate and candidate["state"] == "pending":
+                        if (candidate.get("event_starts_at") is not None
+                                or str(candidate["review"]["author_id"]) != str(interaction.user.id)):
+                            break
+                        row = candidate
+                        break
+                    await asyncio.sleep(1)
+                if row is None:
+                    await interaction.followup.send(
+                        "The slip is still preparing or has already been confirmed. Press the button again shortly.",
+                        ephemeral=True,
                     )
                     return
-                await interaction.response.send_modal(
-                    SlipConfirmation(reviews, row, shared_inbox_channel_id=self.thread_id),
+                await interaction.followup.send(
+                    "Your confirmation form is ready.",
+                    view=PreparedModalView(
+                        interaction.user.id,
+                        lambda: SlipConfirmation(
+                            reviews, row, shared_inbox_channel_id=self.thread_id,
+                        ),
+                    ),
+                    ephemeral=True,
                 )
             except Exception as exc:
                 logger.exception("shared_slip_confirmation_failed message=%s", message_id)
@@ -342,6 +366,7 @@ class ShareIntake(commands.Cog):
             await interaction.followup.send("The bot could not process this share; staff were alerted.", ephemeral=True)
 
     async def submit(self, interaction: discord.Interaction, message_id: int, kind: str, units_text: str) -> None:
+        units_text = normalize_shared_units(units_text)
         error = (PlayService.validate_official_units(units_text) if kind == "official"
                  else PlayService.validate_free_play_units(units_text))
         if error:

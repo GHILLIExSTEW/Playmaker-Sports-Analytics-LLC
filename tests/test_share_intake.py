@@ -128,15 +128,58 @@ def test_shared_official_confirm_button_opens_modal_in_inbox(monkeypatch):
         guild_id=123, channel_id=100, user=SimpleNamespace(id=42, bot=False),
         message=SimpleNamespace(id=600),
         data={"custom_id": "pm:share-confirm:500:700"},
-        response=SimpleNamespace(send_modal=AsyncMock(), send_message=AsyncMock()),
+        response=SimpleNamespace(defer=AsyncMock(), send_modal=AsyncMock(), send_message=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
     )
 
     asyncio.run(cog.on_interaction(interaction))
 
-    interaction.response.send_modal.assert_awaited_once()
-    modal = interaction.response.send_modal.await_args.args[0]
-    assert isinstance(modal, module.SlipConfirmation)
-    assert modal.shared_inbox_channel_id == 100
+    interaction.response.defer.assert_awaited_once_with(ephemeral=True)
+    view = interaction.followup.send.await_args.kwargs["view"]
+    assert view.owner_id == 42
+
+
+def test_shared_stake_accepts_trailing_u(monkeypatch):
+    monkeypatch.setattr(module, "GUILD_ID", 123)
+    monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 300)
+    entry = {
+        "message_id": "500", "thread_id": "100", "author_id": "42", "state": "ready", "prompt_id": "600",
+    }
+    monkeypatch.setattr(module, "get_entry", lambda _: entry.copy())
+    def update(_, values, expected):
+        entry.update(values)
+        return True
+    monkeypatch.setattr(module, "update_entry", update)
+    inbox = Mock(spec=discord.Thread)
+    inbox.id = 100
+    inbox.fetch_message = AsyncMock(side_effect=[
+            source(),
+            SimpleNamespace(edit=AsyncMock()),
+        ])
+    forum = Mock(spec=discord.ForumChannel)
+    forum.guild = SimpleNamespace(id=123)
+    forum.create_thread = AsyncMock(return_value=SimpleNamespace(
+        thread=SimpleNamespace(id=700, jump_url="https://discord.com/channels/123/700"),
+    ))
+    cog = module.ShareIntake(
+        Mock(), resolve_channel=AsyncMock(side_effect=[inbox, forum]),
+        staff_alert=AsyncMock(), get_testing=lambda: False, is_tracked_operator=lambda _: True,
+    )
+    cog.thread_id = 100
+    cog.dispatch = AsyncMock()
+    cog.bot = Mock()
+    cog.bot.get_cog.return_value = SimpleNamespace(
+        submission_notice_ready=True, channel=AsyncMock(return_value=forum),
+        has_submission_acknowledgement=AsyncMock(return_value=True),
+    )
+    interaction = SimpleNamespace(
+        guild_id=123, channel_id=100, user=SimpleNamespace(id=42),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+
+    asyncio.run(cog.submit(interaction, 500, "official", "1u"))
+
+    assert forum.create_thread.await_args.kwargs["name"] == "1u Shared slip"
 
 
 def test_submit_refuses_other_user_and_invalid_stake(monkeypatch):

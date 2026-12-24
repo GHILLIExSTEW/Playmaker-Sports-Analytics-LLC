@@ -37,6 +37,28 @@ def test_share_link_can_come_from_discord_embed_url_without_message_text():
     assert share is not None and share.url == DK
 
 
+def test_link_only_share_reads_public_page_without_an_image(monkeypatch):
+    monkeypatch.setattr(
+        module, "_public_slip_text",
+        Mock(return_value="Lakers ML +110\nCeltics -3.5 -110"),
+    )
+    reader = Mock()
+    reader.extract_text_play.return_value = {
+        "stated_leg_count": 2,
+        "legs": [
+            {"selection": "Lakers ML", "odds": 110},
+            {"selection": "Celtics -3.5", "odds": -110},
+        ],
+    }
+    share = sportsbook_share("https://www.ma.betmgm.com/en/sports/share-my-bet/f24c1d3f1")
+    assert share
+
+    parsed = extract_shared_play(reader, "", share, allow_missing_odds=True)
+
+    assert len(parsed["legs"]) == 2
+    reader.extract_text_play.assert_called_once()
+
+
 @pytest.mark.parametrize("text", [
     DK.replace("https:", "http:"),
     DK.replace(".com/", ".com.example.org/"),

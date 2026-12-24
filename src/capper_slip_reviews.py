@@ -1347,12 +1347,12 @@ class CapperSlipReviews(commands.Cog):
                     message.content, (embed.url for embed in getattr(message, "embeds", [])),
                 ) if isinstance(message.channel, discord.Thread) else None
                 sanitized = await slip_image(message, images, share)
-                if len(sanitized) > message.guild.filesize_limit:
+                if sanitized is not None and len(sanitized) > message.guild.filesize_limit:
                     raise ValueError("The processed slip exceeds this server's upload limit. Upload a smaller image.")
             except ValueError as exc:
                 await self.reject_intake(message, str(exc))
                 return
-            encoded = base64.b64encode(sanitized).decode("ascii")
+            encoded = base64.b64encode(sanitized).decode("ascii") if sanitized is not None else ""
             review = {
                 "author_id": str(message.author.id), "source_text": message.content,
                 "author_name": str(message.author),
@@ -1363,7 +1363,7 @@ class CapperSlipReviews(commands.Cog):
                 "source_edited_at": message.edited_at.isoformat() if message.edited_at else None,
                 "attachment_ids": [str(item.id) for item in message.attachments],
                 "slip_base64": encoded,
-                "image_filename": f"slip-{message.id}.png",
+                "image_filename": f"slip-{message.id}.png" if encoded else "",
             }
             if isinstance(message, SharedSource):
                 review["source_discord_author_id"] = str(message.message.author.id)
@@ -1372,7 +1372,7 @@ class CapperSlipReviews(commands.Cog):
                 review["sportsbook_share_url"] = share.url
             if not await asyncio.to_thread(self.store.register, message.id, review):
                 return
-            image_url = f"data:image/png;base64,{encoded}"
+            image_url = f"data:image/png;base64,{encoded}" if encoded else ""
             if share:
                 parsed = await asyncio.to_thread(
                     extract_shared_play, self.publisher.images, image_url, share, allow_missing_odds=True,
@@ -1388,9 +1388,12 @@ class CapperSlipReviews(commands.Cog):
             review["parsed"] = parsed
             await asyncio.to_thread(self.store.update_review, message.id, review=review)
             row = {"message_id": str(message.id), "policy_version": "slip-v3", "review": review}
-            file = discord.File(
-                BytesIO(base64.b64decode(review["slip_base64"], validate=True)), filename=review["image_filename"],
-            )
+            file = None
+            if review["slip_base64"]:
+                file = discord.File(
+                    BytesIO(base64.b64decode(review["slip_base64"], validate=True)),
+                    filename=review["image_filename"],
+                )
             try:
                 async with self.lock:
                     share_notice = f"Members will be able to open your {share.book} link. " if share else ""
@@ -1406,7 +1409,8 @@ class CapperSlipReviews(commands.Cog):
                     )
                     await asyncio.to_thread(self.store.update_review, message.id, review_message_id=str(prompt.id))
             finally:
-                file.close()
+                if file is not None:
+                    file.close()
         except Exception as exc:
             detail = (
                 f"{str(exc)[:500].rstrip('.')}. Correct the slip and submit a fresh post." if isinstance(exc, ValueError)

@@ -113,7 +113,9 @@ def sportsbook_share(text: str, embedded_urls: Iterable[str | None] = ()) -> Spo
     return SportsbookShare(book, url)
 
 
-async def slip_image(message: discord.Message, images: list[discord.Attachment], share: SportsbookShare | None) -> bytes:
+async def slip_image(
+    message: discord.Message, images: list[discord.Attachment], share: SportsbookShare | None,
+) -> bytes | None:
     if len(images) > 1:
         raise ValueError("Submit one slip image per post so responses refer to one exact play.")
     if images:
@@ -127,7 +129,7 @@ async def slip_image(message: discord.Message, images: list[discord.Attachment],
     return await asyncio.to_thread(sanitize_photo, data)
 
 
-async def _preview_image(message: discord.Message, share: SportsbookShare) -> bytes:
+async def _preview_image(message: discord.Message, share: SportsbookShare) -> bytes | None:
     # Discord may populate the unfurl after delivering the starter event.
     current = message
     for delay in (0, 1, 2, 4):
@@ -147,7 +149,7 @@ async def _preview_image(message: discord.Message, share: SportsbookShare) -> by
                     return await asyncio.to_thread(download_artwork, url)
                 except (requests.RequestException, OSError, ValueError):
                     raise ValueError("Discord's preview could not be read. Attach the full slip image.") from None
-    raise ValueError("No matching Discord preview appeared. Attach the full slip image to the opening post.")
+    return None
 
 
 class _SharePage(HTMLParser):
@@ -196,6 +198,18 @@ def _public_slip_text(share: SportsbookShare) -> str:
 def extract_shared_play(
     reader: ImagePlayService, image_url: str, share: SportsbookShare, *, allow_missing_odds: bool,
 ) -> dict:
+    if not image_url:
+        details = _public_slip_text(share)
+        parsed = reader.extract_text_play(
+            f"Public sportsbook share for {share.book}:\n{details}",
+        )
+        count = parsed.pop("stated_leg_count", None)
+        legs = parsed["legs"]
+        if count is not None and len(legs) != count:
+            raise BallotUnreadable(FULL_SLIP)
+        if not allow_missing_odds and any(leg.get("odds") is None for leg in legs):
+            raise BallotUnreadable(FULL_SLIP)
+        return parsed
     prompt = (
         "Read only this shared ticket. Require every named selection, including all legs of the stated "
         "parlay. A cropped summary, counts or unnamed lines alone are not readable. Never invent legs "

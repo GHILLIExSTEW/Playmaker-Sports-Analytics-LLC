@@ -219,7 +219,10 @@ class PlaySubmission(commands.Cog):
                 except ValueError as exc:
                     await message.channel.send(f"{exc} Create a new Free Plays post to retry.")
                     return False
-                image_url = "data:image/png;base64," + base64.b64encode(slip).decode("ascii")
+                image_url = (
+                    "data:image/png;base64," + base64.b64encode(slip).decode("ascii")
+                    if slip is not None else ""
+                )
                 parsed = await asyncio.to_thread(extract_shared_play, self.images, image_url, share, allow_missing_odds=False)
                 parsed.update(units=units, sportsbook_share=share, shared_slip_image=slip, image_url=None)
             else:
