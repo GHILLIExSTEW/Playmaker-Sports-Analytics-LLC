@@ -17,6 +17,14 @@ DK = "https://sportsbook.draftkings.com/social/post/12345678-1234-4567-89ab-1234
     ("BetMGM", "https://sports.nj.betmgm.com/en/sports?options=123-456-789"),
     ("BetMGM", "https://www.ma.betmgm.com/en/sports/share-my-bet/f24c1d3f1"),
     ("BetMGM", "https://ma.betmgm.com/en/sports/share-my-bet/f24c1d3f1"),
+    ("ESPN BET", "https://espnbet.com/share-bet/abc123"),
+    ("BetRivers", "https://pa.betrivers.com/?page=sportsbook&shareBet=abc123"),
+    ("Betway", "https://www.betway.com/book-a-bet/ABC123"),
+    ("PointsBet", "https://pointsbet.com.au/?source=shareabet"),
+    ("Unibet", "https://www.unibet.com/share-bet/abc123"),
+    ("Borgata", "https://sports.nj.borgataonline.com/en/sports?options=123-456-789"),
+    ("Bally Bet", "https://ballybet.com/share-bet/abc123"),
+    ("betPARX", "https://betparx.com/betslip/abc123"),
 ])
 def test_share_keeps_the_original_deep_link(book, url):
     share = sportsbook_share(f"Check out my bet!\n<{url}>")
@@ -34,6 +42,12 @@ def test_share_link_can_come_from_discord_embed_url_without_message_text():
     DK.replace(".com/", ".com.example.org/"),
     DK.replace(".com/", ".com@example.org/"),
     "https://sportsbook.draftkings.com/login",
+    "https://espnbet.com/login",
+    "https://pa.betrivers.com/?page=sportsbook",
+    "https://www.betway.com/login",
+    "https://www.unibet.com/login",
+    "https://ballybet.com/login",
+    "https://betparx.com/login",
     f"{DK}\n{DK}2",
     DK + "x" * 512,
 ])

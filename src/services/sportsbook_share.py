@@ -33,7 +33,16 @@ BOOKS = {
     "share.hardrock.bet": "Hard Rock Bet",
 }
 SHARE_PATH = re.compile(
-    r"/(?:social/post|share(?:[-_]?(?:my[-_]?)?(?:bet|slip))?|shared[-_]?bet|(?:addto)?betslip|bet[-_]?share)(?:/([\w/-]+))?/?$",
+    r"/(?:social/post|share(?:[-_]?(?:my[-_]?)?(?:bet|slip))?|shared[-_]?bet|"
+    r"(?:addto)?betslip|bet[-_]?share|book[-_]?a[-_]?bet|booking[-_]?code|bet[-_]?share)"
+    r"(?:/[\w/-]+)?/?$",
+    re.IGNORECASE,
+)
+SHARE_QUERY = re.compile(
+    r"(?:^|&)(?:"
+    r"(?:share|shared)[_-]?(?:bet|slip|code)?|bet[-_]?id|bet[-_]?code|booking[-_]?code|"
+    r"book[-_]?a[-_]?bet|betslip|addto?betslip|selection[-_]?id|options|slipadd|source)"
+    r"=",
     re.IGNORECASE,
 )
 FULL_SLIP = "I couldn't verify every leg from this share. Attach a full slip showing all selections and odds."
@@ -70,9 +79,32 @@ def sportsbook_share(text: str, embedded_urls: Iterable[str | None] = ()) -> Spo
         book = "BetMGM"
     if re.fullmatch(r"[a-z]{2}\.bet365\.com", host):
         book = "bet365"
+    if host == "espnbet.com" or host.endswith(".espnbet.com"):
+        book = "ESPN BET"
+    if host == "betrivers.com" or host.endswith(".betrivers.com"):
+        book = "BetRivers"
+    if host == "betway.com" or host.endswith(".betway.com"):
+        book = "Betway"
+    if (host == "pointsbet.com" or host == "pointsbet.com.au"
+            or host.endswith(".pointsbet.com") or host.endswith(".pointsbet.com.au")):
+        book = "PointsBet"
+    if host == "unibet.com" or host.endswith(".unibet.com") or host.endswith(".unibet.ca"):
+        book = "Unibet"
+    if host == "borgataonline.com" or host.endswith(".borgataonline.com"):
+        book = "Borgata"
+    if host == "ballybet.com" or host.endswith(".ballybet.com"):
+        book = "Bally Bet"
+    if host == "betparx.com" or host.endswith(".betparx.com"):
+        book = "betPARX"
     path = SHARE_PATH.search(parts.path)
+    share_query = bool(SHARE_QUERY.search(parts.query))
+    share_fragment = bool(re.search(
+        r"(share|shared|bet|booking|betcode|betslip)", parts.fragment, re.IGNORECASE,
+    ))
     if parts.scheme != "https" or not book or not (
-        (path and (path[1] or parts.query))
+        (path is not None)
+        or share_query
+        or share_fragment
         or (host in {"s.sportsbook.fanduel.com", "share.hardrock.bet"} and parts.path.strip("/"))
         or (book == "BetMGM" and parts.path.endswith("/sports") and re.search(r"(^|&)options=\d", parts.query))
         or (book == "bet365" and parts.fragment.startswith("/AC/"))
