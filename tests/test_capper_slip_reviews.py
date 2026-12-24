@@ -301,6 +301,40 @@ def test_confirm_opens_objective_review_without_a_vote_or_cutoff(monkeypatch):
     asyncio.run(check())
 
 
+def test_shared_inbox_confirmation_opens_the_same_review(monkeypatch):
+    async def check():
+        cog, channel, prompt = make_cog(monkeypatch)
+        row = saved_row()
+        row["policy_version"] = "slip-v3"
+        row["cutoff_at"] = None
+        row["event_starts_at"] = None
+        row["review"]["source_channel_id"] = "500"
+        updated = deepcopy(row)
+        updated["event_starts_at"] = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        cog.store.get.side_effect = [row, updated]
+        cog.evaluate = AsyncMock()
+        monkeypatch.setattr(
+            module, "shared_entry",
+            lambda _: {"kind": "official", "thread_id": "100", "author_id": "42"},
+        )
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(id=42), guild_id=123, channel_id=100,
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+        start = datetime.now(timezone.utc) + timedelta(hours=1)
+
+        await cog.confirm(
+            interaction, 500, "Wolves ML | +100", start.isoformat(), "1.25", "",
+            shared_inbox_channel_id=100,
+        )
+
+        cog.store.open_v3.assert_called_once()
+        assert cog.store.open_v3.call_args.args[3]["units"] == 1.25
+        channel.send.assert_awaited_once()
+        cog.evaluate.assert_awaited_once()
+    asyncio.run(check())
+
+
 def test_objective_review_rejection_never_auto_publishes_a_free_play(monkeypatch):
     cog, channel, prompt = make_cog(monkeypatch)
     row = saved_row()

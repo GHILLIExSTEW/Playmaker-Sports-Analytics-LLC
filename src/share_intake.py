@@ -10,6 +10,7 @@ from discord.ext import commands, tasks
 
 from src.config import FREE_PLAYS_CHANNEL_ID, GUILD_ID
 from src.discord_retry import read_discord_history, retry_discord
+from src.capper_slip_reviews import SlipConfirmation
 from src.play_submission import FREE_PLAY_STARTER_DELAYS, UNKNOWN_MESSAGE, PlaySubmission
 from src.services.photo_service import accepted_photo
 from src.services.play_service import PlayService
@@ -57,6 +58,17 @@ def choice_view(message_id: int) -> discord.ui.View:
         ("cancel", "Cancel", discord.ButtonStyle.secondary),
     ):
         view.add_item(discord.ui.Button(label=label, style=style, custom_id=f"pm:share:{message_id}:{action}"))
+    return view
+
+
+def shared_confirm_view(message_id: int, thread_id: int) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    view.add_item(discord.ui.Button(
+        label="Confirm play details",
+        style=discord.ButtonStyle.primary,
+        custom_id=f"pm:share-confirm:{message_id}:{thread_id}",
+    ))
+    view.stop()
     return view
 
 
@@ -252,6 +264,52 @@ class ShareIntake(commands.Cog):
     @commands.Cog.listener()
     async def on_interaction(self, interaction: discord.Interaction) -> None:
         custom_id = str((interaction.data or {}).get("custom_id") or "")
+        confirm_match = re.fullmatch(r"pm:share-confirm:(\d{1,20}):(\d{1,20})", custom_id)
+        if confirm_match:
+            message_id, thread_id = int(confirm_match.group(1)), int(confirm_match.group(2))
+            if (interaction.guild_id != GUILD_ID or interaction.channel_id != self.thread_id
+                    or interaction.user.bot or interaction.message is None):
+                await interaction.response.send_message("This confirmation is not available here.", ephemeral=True)
+                return
+            try:
+                entry = await asyncio.to_thread(get_entry, message_id)
+                if (not entry or entry["state"] != "created" or entry["kind"] != "official"
+                        or str(entry.get("target_thread_id")) != str(thread_id)
+                        or str(entry["thread_id"]) != str(self.thread_id)
+                        or str(entry["author_id"]) != str(interaction.user.id)
+                        or str(interaction.message.id) != entry["prompt_id"]
+                        or not self.is_tracked_operator(interaction.user)):
+                    await interaction.response.send_message(
+                        "Only the submitting capper can confirm this shared slip.", ephemeral=True,
+                    )
+                    return
+                reviews = self.bot.get_cog("CapperSlipReviews")
+                if reviews is None:
+                    await interaction.response.send_message(
+                        "The slip review is unavailable. Try again in a moment.", ephemeral=True,
+                    )
+                    return
+                row = await asyncio.to_thread(reviews.store.get, thread_id)
+                if (not row or row["state"] != "pending"
+                        or row.get("event_starts_at") is not None
+                        or str(row["review"]["author_id"]) != str(interaction.user.id)):
+                    await interaction.response.send_message(
+                        "The slip is still preparing or has already been confirmed.", ephemeral=True,
+                    )
+                    return
+                await interaction.response.send_modal(
+                    SlipConfirmation(reviews, row, shared_inbox_channel_id=self.thread_id),
+                )
+            except Exception as exc:
+                logger.exception("shared_slip_confirmation_failed message=%s", message_id)
+                await self.staff_alert(
+                    "shared_slip_confirmation",
+                    f"Shared slip {message_id} confirmation could not be opened: {str(exc)[:800]}",
+                )
+                await interaction.response.send_message(
+                    "The confirmation could not be opened. Staff have been alerted.", ephemeral=True,
+                )
+            return
         match = re.fullmatch(r"pm:share:(\d{1,20}):(official|free|cancel)", custom_id)
         if not match:
             return
@@ -333,8 +391,18 @@ class ShareIntake(commands.Cog):
                 raise RuntimeError(f"Created thread {created.thread.id} could not be linked to the shared submission.")
             await self.dispatch(entry["message_id"], created.thread.id, kind, interaction.user)
             prompt = await inbox.fetch_message(int(entry["prompt_id"]))
-            await prompt.edit(content=f"Your {kind} submission: {created.thread.jump_url}", view=None)
-            await interaction.followup.send(f"Created your post: {created.thread.jump_url}", ephemeral=True)
+            view = shared_confirm_view(message_id, created.thread.id) if kind == "official" else None
+            await prompt.edit(
+                content=f"Your {kind} submission: {created.thread.jump_url}",
+                view=view,
+            )
+            if kind == "official":
+                await interaction.followup.send(
+                    f"Created your Official post. Use **Confirm play details** in the shared prompt to finish here.",
+                    ephemeral=True,
+                )
+            else:
+                await interaction.followup.send(f"Created your Free Play post: {created.thread.jump_url}", ephemeral=True)
         except Exception as exc:
             raise RuntimeError("The shared submission may have been created; staff must verify it before retrying.") from exc
 

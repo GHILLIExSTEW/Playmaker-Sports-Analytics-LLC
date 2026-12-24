@@ -95,6 +95,48 @@ def test_submit_routes_once_and_keeps_author(monkeypatch, kind):
     cog.dispatch.assert_awaited_once_with("500", 700, kind, author)
     assert reviews.has_submission_acknowledgement.await_count == (1 if kind == "official" else 0)
     prompt.edit.assert_awaited_once()
+    if kind == "official":
+        assert prompt.edit.await_args.kwargs["view"].children[0].label == "Confirm play details"
+    else:
+        assert prompt.edit.await_args.kwargs["view"] is None
+
+
+def test_shared_official_confirm_button_opens_modal_in_inbox(monkeypatch):
+    monkeypatch.setattr(module, "GUILD_ID", 123)
+    entry = {
+        "message_id": "500", "thread_id": "100", "author_id": "42", "prompt_id": "600",
+        "state": "created", "kind": "official", "target_thread_id": "700",
+    }
+    monkeypatch.setattr(module, "get_entry", lambda _: entry)
+    row = {
+        "message_id": "700", "state": "pending", "event_starts_at": None,
+        "review": {
+            "author_id": "42", "source_channel_id": "700", "source_text": URL,
+            "source_edited_at": None, "attachment_ids": [],
+            "parsed": {"units": 1.25, "legs": [{"selection": "Wolves ML", "odds": 100}]},
+        },
+    }
+    reviews = SimpleNamespace(store=SimpleNamespace(get=Mock(return_value=row)))
+    bot = Mock()
+    bot.get_cog.return_value = reviews
+    cog = module.ShareIntake(
+        bot, resolve_channel=AsyncMock(), staff_alert=AsyncMock(),
+        get_testing=lambda: False, is_tracked_operator=lambda _: True,
+    )
+    cog.thread_id = 100
+    interaction = SimpleNamespace(
+        guild_id=123, channel_id=100, user=SimpleNamespace(id=42, bot=False),
+        message=SimpleNamespace(id=600),
+        data={"custom_id": "pm:share-confirm:500:700"},
+        response=SimpleNamespace(send_modal=AsyncMock(), send_message=AsyncMock()),
+    )
+
+    asyncio.run(cog.on_interaction(interaction))
+
+    interaction.response.send_modal.assert_awaited_once()
+    modal = interaction.response.send_modal.await_args.args[0]
+    assert isinstance(modal, module.SlipConfirmation)
+    assert modal.shared_inbox_channel_id == 100
 
 
 def test_submit_refuses_other_user_and_invalid_stake(monkeypatch):

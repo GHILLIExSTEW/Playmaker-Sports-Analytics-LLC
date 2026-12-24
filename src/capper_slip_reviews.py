@@ -201,9 +201,12 @@ def review_embed(row: dict) -> discord.Embed:
 
 
 class SlipConfirmation(discord.ui.Modal, title="Confirm your play"):
-    def __init__(self, cog: CapperSlipReviews, row: dict) -> None:
+    def __init__(
+        self, cog: CapperSlipReviews, row: dict, *, shared_inbox_channel_id: int | None = None,
+    ) -> None:
         super().__init__(timeout=600)
         self.cog, self.row = cog, row
+        self.shared_inbox_channel_id = shared_inbox_channel_id
         self.legs = discord.ui.TextInput(
             label="One leg per line: Selection | Odds",
             style=discord.TextStyle.paragraph,
@@ -247,6 +250,7 @@ class SlipConfirmation(discord.ui.Modal, title="Confirm your play"):
             await self.cog.confirm(
                 interaction, int(self.row["message_id"]), str(self.legs), str(self.start),
                 str(self.units), str(self.entry_payout),
+                shared_inbox_channel_id=self.shared_inbox_channel_id,
             )
         except Exception as exc:
             logger.exception("slip_confirmation_failed message=%s", self.row["message_id"])
@@ -1421,13 +1425,25 @@ class CapperSlipReviews(commands.Cog):
 
     async def confirm(
         self, interaction, message_id: int, legs_text: str, start_text: str,
-        units_text: str, entry_payout_text: str,
+        units_text: str, entry_payout_text: str, *, shared_inbox_channel_id: int | None = None,
     ) -> None:
         async with self.review_lock(message_id):
             if self.publisher.get_testing() or interaction.guild_id != GUILD_ID:
                 raise ValueError("Slip reviews are unavailable here or in testing mode.")
             row = await asyncio.to_thread(self.store.get, message_id)
-            self.check_review_channel(interaction.channel_id, row)
+            if shared_inbox_channel_id is not None:
+                if interaction.channel_id != shared_inbox_channel_id:
+                    raise ValueError("Shared confirmation must use the shared slip inbox.")
+                source_channel_id = int(row["review"]["source_channel_id"])
+                entry = await asyncio.to_thread(shared_entry, source_channel_id)
+                if (
+                    not entry or entry["kind"] != "official"
+                    or str(entry["thread_id"]) != str(shared_inbox_channel_id)
+                    or str(entry["author_id"]) != str(interaction.user.id)
+                ):
+                    raise ValueError("This shared confirmation belongs to another capper.")
+            else:
+                self.check_review_channel(interaction.channel_id, row)
             if str(interaction.user.id) != row["review"]["author_id"] or not self.publisher.is_tracked_operator(interaction.user):
                 raise ValueError("Only the capper who submitted the slip can confirm it.")
             if row["state"] != "pending" or row.get("event_starts_at") is not None:
