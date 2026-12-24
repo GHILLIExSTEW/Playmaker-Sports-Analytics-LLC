@@ -352,7 +352,7 @@ class ReviewRecords:
             try:
                 channel = await self.resolve_channel(channel_id, "published slip evidence", required=True)
             except RuntimeError as exc:
-                # The daily play forum clear may already have deleted the published thread.
+                # The play forum clear may already have deleted the published thread.
                 if isinstance(exc.__cause__, discord.NotFound):
                     continue
                 raise

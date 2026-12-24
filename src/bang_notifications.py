@@ -291,7 +291,7 @@ class BangNotifications(commands.Cog):
                 try:
                     source_channel = await self.resolve_channel(source_id, "BANG source", required=True)
                 except RuntimeError as exc:
-                    # The daily play forum clear deletes settled threads; a later regrade can still win.
+                    # The play forum clear deletes settled threads; a later regrade can still win.
                     if not isinstance(exc.__cause__, discord.NotFound):
                         raise
                     source_channel = None
