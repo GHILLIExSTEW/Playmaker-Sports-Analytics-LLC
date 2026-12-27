@@ -83,14 +83,14 @@ def test_submit_routes_once_and_keeps_author(monkeypatch, kind):
     )
 
     async def check():
-        await cog.submit(interaction, 500, kind, "1.25")
+        await cog.submit(interaction, 500, kind, "1.5")
         with pytest.raises(ValueError, match="already been processed"):
-            await cog.submit(interaction, 500, kind, "1.25")
+            await cog.submit(interaction, 500, kind, "1.5")
 
     asyncio.run(check())
     assert entry["state"] == "created" and entry["kind"] == kind
     forum.create_thread.assert_awaited_once()
-    assert forum.create_thread.await_args.kwargs["name"] == "1.25u Shared slip"
+    assert forum.create_thread.await_args.kwargs["name"] == "1.5u Shared slip"
     assert forum.create_thread.await_args.kwargs["content"] == URL
     cog.dispatch.assert_awaited_once_with("500", 700, kind, author)
     assert reviews.has_submission_acknowledgement.await_count == (1 if kind == "official" else 0)
@@ -177,9 +177,9 @@ def test_shared_stake_accepts_trailing_u(monkeypatch):
         followup=SimpleNamespace(send=AsyncMock()),
     )
 
-    asyncio.run(cog.submit(interaction, 500, "official", "1u"))
+    asyncio.run(cog.submit(interaction, 500, "official", "1.5u"))
 
-    assert forum.create_thread.await_args.kwargs["name"] == "1u Shared slip"
+    assert forum.create_thread.await_args.kwargs["name"] == "1.5u Shared slip"
 
 
 def test_submit_refuses_other_user_and_invalid_stake(monkeypatch):

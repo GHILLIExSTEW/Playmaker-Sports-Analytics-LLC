@@ -153,6 +153,7 @@ class OfficialPlayService:
             try:
                 if (
                     int(legs) >= 2 and float(units) > 1
+                    and not (ballot_message_id or free_play_thread_id)
                     and free_play_policy_version != OBJECTIVE_POLICY_VERSION
                 ):
                     return {"error": "Personal capper parlays cannot be staked above 1 unit."}

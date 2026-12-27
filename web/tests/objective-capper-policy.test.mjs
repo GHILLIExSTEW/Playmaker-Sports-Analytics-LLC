@@ -23,11 +23,13 @@ async function setup(t) {
       review jsonb not null, review_message_id text, eligible_voter_ids text[],
       event_starts_at timestamptz, cutoff_at timestamptz, opened_at timestamptz,
       decision jsonb, votes jsonb, error text, cancelled_at timestamptz, author_id text,
+      play_id bigint, official_message_id text, official_channel_id text,
       constraint capper_ballot_roster check (eligible_voter_ids is null or cardinality(eligible_voter_ids) >= 3),
       constraint slip_review_deadline check (cutoff_at is null or event_starts_at is not null)
     );
   `)
   await db.exec(await readFile(new URL('../../supabase/migrations/20261129010000_objective_capper_play_policy.sql', import.meta.url), 'utf8'))
+  await db.exec(await readFile(new URL('../../supabase/migrations/20261227000000_play_unit_ranges.sql', import.meta.url), 'utf8'))
   return db
 }
 
@@ -49,7 +51,7 @@ async function finalize(db, id) {
 test('objective rules reject an ineligible slip without auto-publishing and allow explicit Free Play opt-in', async (t) => {
   const db = await setup(t)
   const legs = [1, 2, 3, 4].map((number) => ({ selection: `Team ${number}`, odds: 100 }))
-  await openSlip(db, '500', '42', ['42', '43'], { legs, units: 1.25 })
+  await openSlip(db, '500', '42', ['42', '43'], { legs, units: 1.5 })
 
   const decision = await finalize(db, '500')
 
@@ -65,6 +67,53 @@ test('objective rules reject an ineligible slip without auto-publishing and allo
   assert.equal((await db.query(
     "select public.opt_in_capper_slip_free_play_v3('500','42','300',0.5) as accepted",
   )).rows[0].accepted, false)
+})
+
+test('new stake ranges apply to official and both Free Play claim paths', async (t) => {
+  const db = await setup(t)
+  await db.query(`insert into public.plays (id, tracking_scope, units, team_approval)
+    values (1, 'official', 1.25, $1)`, [{
+    policy_version: 'slip-v3', author_id: '42', units: 1.25, stars: null,
+    voter_choices: { '42': 'yes' }, peer_approval_count: 0, approval_required: false,
+    lead_id: '42', peer_approver_id: null,
+  }])
+  await db.exec("update public.plays set status='win' where id=1")
+  const legs = [{ selection: 'Team A', odds: -110 }]
+  for (const [id, units] of [['601', 1], ['602', 1.25], ['603', 1.6], ['604', 3.25]]) {
+    await assert.rejects(openSlip(db, id, '42', ['42', '43'], { legs, units }), /author stake/)
+  }
+  for (const [id, units] of [['605', 1.5], ['606', 1.75], ['607', 3]]) {
+    await openSlip(db, id, '42', ['42', '43'], { legs, units })
+  }
+
+  const ineligibleLegs = [1, 2, 3, 4].map((n) => ({ selection: `Team ${n}`, odds: 100 }))
+  await openSlip(db, '608', '42', ['42', '43'], { legs: ineligibleLegs, units: 1.5 })
+  await finalize(db, '608')
+  for (const units of [0.25, 0.6, 1.75]) {
+    assert.equal((await db.query(
+      "select public.opt_in_capper_slip_free_play_v3('608','42','300',$1) as accepted", [units],
+    )).rows[0].accepted, false)
+  }
+  assert.equal((await db.query(
+    "select public.opt_in_capper_slip_free_play_v3('608','42','300',0.5) as accepted",
+  )).rows[0].accepted, true)
+
+  await db.query(`insert into public.capper_ballots
+    (message_id, policy_version, state, review_message_id, review, decision)
+    values ('609', 'slip-v2', 'rejected', '900', $1, '{"outcome":"rejected"}')`, [{
+    author_id: '42', parsed: { legs },
+    personal_free_play: {
+      state: 'awaiting_units', channel_id: '300', prompt_channel_id: '301', prompt_message_id: '302',
+    },
+  }])
+  for (const units of [0.25, 0.6, 1.75]) {
+    assert.equal((await db.query(
+      "select public.claim_capper_slip_free_play_units('609','300','42','301','302',$1) as accepted", [units],
+    )).rows[0].accepted, false)
+  }
+  assert.equal((await db.query(
+    "select public.claim_capper_slip_free_play_units('609','300','42','301','302',1.5) as accepted",
+  )).rows[0].accepted, true)
 })
 
 test('fixed whole-entry payout uses aggregate odds and an escalated pick needs another capper', async (t) => {

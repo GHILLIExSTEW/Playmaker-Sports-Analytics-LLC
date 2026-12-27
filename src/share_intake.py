@@ -113,7 +113,7 @@ class SharedStakeModal(discord.ui.Modal, title="Choose your stake"):
         super().__init__(timeout=300)
         self.cog, self.message_id, self.kind = cog, message_id, kind
         self.units = discord.ui.TextInput(
-            label="Official: 1–3u" if kind == "official" else "Free Play: up to 1.5u",
+            label="Official: 1.5–3u" if kind == "official" else "Free Play: 0.5–1.5u",
             placeholder="For example: 1.5 (enter only the number)", min_length=1, max_length=6,
         )
         self.add_item(self.units)

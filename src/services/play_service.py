@@ -7,8 +7,9 @@ from typing import Any
 
 
 MAX_CAPPER_UNITS = 3
-MIN_OFFICIAL_UNITS = Decimal("1")
+MIN_OFFICIAL_UNITS = Decimal("1.5")
 UNIT_INCREMENT = Decimal("0.25")
+MIN_FREE_PLAY_UNITS = Decimal("0.5")
 MAX_FREE_PLAY_UNITS = Decimal("1.5")
 
 
@@ -89,9 +90,9 @@ class PlayService:
         try:
             value = Decimal(str(units))
         except (InvalidOperation, TypeError, ValueError):
-            return "Official stake must be between 1u and 3u in 0.25u increments."
+            return "Official stake must be between 1.5u and 3u in 0.25u increments."
         if not value.is_finite() or not MIN_OFFICIAL_UNITS <= value <= Decimal(MAX_CAPPER_UNITS):
-            return "Official stake must be between 1u and 3u in 0.25u increments."
+            return "Official stake must be between 1.5u and 3u in 0.25u increments."
         if value % UNIT_INCREMENT:
             return "Official stake must use 0.25u increments."
         return None
@@ -141,9 +142,9 @@ class PlayService:
         try:
             value = Decimal(str(units))
         except (InvalidOperation, TypeError, ValueError):
-            return "Free Play stake must be above 0u and no more than 1.5u in 0.25u increments."
-        if not value.is_finite() or value <= 0 or value > MAX_FREE_PLAY_UNITS:
-            return f"Free Play units must be greater than zero and at most {MAX_FREE_PLAY_UNITS}u."
+            return "Free Play stake must be between 0.5u and 1.5u in 0.25u increments."
+        if not value.is_finite() or not MIN_FREE_PLAY_UNITS <= value <= MAX_FREE_PLAY_UNITS:
+            return f"Free Play units must be at least {MIN_FREE_PLAY_UNITS}u and at most {MAX_FREE_PLAY_UNITS}u."
         if value % UNIT_INCREMENT:
             return "Free Play stake must use 0.25u increments."
         return None

@@ -153,7 +153,12 @@ def test_ballot_free_play_cannot_be_recorded_above_one_unit():
     assert "at most 1.5u" in result["error"]
 
 
-def test_objective_policy_free_play_allows_quarter_stake_parlay_above_one_unit(monkeypatch):
+@pytest.mark.parametrize(("ballot_id", "thread_id", "policy"), [
+    ("500", None, "slip-v3"),
+    ("500", None, None),
+    (None, "600", None),
+])
+def test_free_play_allows_quarter_stake_parlay_above_one_unit(monkeypatch, ballot_id, thread_id, policy):
     service = OfficialPlayService()
     monkeypatch.setattr(service, "_ensure_default_sport", lambda: 1)
     monkeypatch.setattr(service, "_ensure_user", lambda *args: 2)
@@ -167,8 +172,8 @@ def test_objective_policy_free_play_allows_quarter_stake_parlay_above_one_unit(m
     monkeypatch.setattr(official_play_module.supabase_service, "upsert", upsert)
 
     result = service.create_play_record(
-        "900", "Ace", 1.5, 2, "+264", tracking_scope="capper", ballot_message_id="500",
-        free_play_policy_version="slip-v3",
+        "900", "Ace", 1.5, 2, "+264", tracking_scope="capper", ballot_message_id=ballot_id,
+        free_play_thread_id=thread_id, free_play_policy_version=policy,
         leg_records=[{"selection": "A ML", "odds": 100}, {"selection": "B ML", "odds": 100}],
     )
 

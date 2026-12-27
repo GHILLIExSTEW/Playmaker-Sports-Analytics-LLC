@@ -419,7 +419,7 @@ class PlayModal(discord.ui.Modal, title="Record Capper Play"):
         super().__init__()
         self.submission = submission
         if not submission.get_testing() and CAPPER_CHANNEL_ID == FREE_PLAYS_CHANNEL_ID:
-            self.units.label = f"Units risked (max {MAX_FREE_PLAY_UNITS})"
+            self.units.label = f"Units risked (0.5-{MAX_FREE_PLAY_UNITS}, 0.25 steps)"
             self.units.placeholder = "Example: 1"
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
@@ -620,7 +620,7 @@ class EditImageBetModal(discord.ui.Modal, title="Edit Detected Bet"):
         self.source_message_id = source_message_id
         legs = parsed["legs"]
         self.units = discord.ui.TextInput(
-            label=f"Units (max {MAX_FREE_PLAY_UNITS})" if submission.free_play_form(review_message) else "Units (max 3)",
+            label=f"Units (0.5-{MAX_FREE_PLAY_UNITS}, 0.25 steps)" if submission.free_play_form(review_message) else "Units (max 3)",
             default=str(parsed.get("units") or ""), required=True, max_length=20,
         )
         self.team = discord.ui.TextInput(
@@ -705,7 +705,7 @@ class AutoUnitsModal(discord.ui.Modal, title="Enter Units"):
         self.submission, self.owner_id, self.parsed = submission, owner_id, parsed
         self.source_message_id = source_message_id
         if submission.free_play_form(review_message):
-            self.units.label = f"Units risked (max {MAX_FREE_PLAY_UNITS})"
+            self.units.label = f"Units risked (0.5-{MAX_FREE_PLAY_UNITS}, 0.25 steps)"
             self.units.placeholder = "Example: 1"
 
     async def on_submit(self, interaction: discord.Interaction) -> None:

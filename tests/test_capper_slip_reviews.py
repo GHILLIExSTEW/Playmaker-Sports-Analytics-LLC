@@ -288,15 +288,15 @@ def test_confirm_opens_objective_review_without_a_vote_or_cutoff(monkeypatch):
         )
         now = datetime.now(timezone.utc)
         start = now + timedelta(hours=1)
-        await cog.confirm(interaction, 500, "Wolves ML | +100", start.isoformat(), "1.25", "")
+        await cog.confirm(interaction, 500, "Wolves ML | +100", start.isoformat(), "1.75", "")
         args = cog.store.open_v3.call_args.args
         assert args[:3] == (500, 42, {42, 43, 44, 45, 46})
         assert args[-1] == start
-        assert args[3]["units"] == 1.25
+        assert args[3]["units"] == 1.75
         prompt.clear_reactions.assert_not_awaited()
         prompt.add_reaction.assert_not_awaited()
         channel.send.assert_awaited_once()
-        assert "Author-selected stake: 1.25u" in channel.send.call_args.args[0]
+        assert "Author-selected stake: 1.75u" in channel.send.call_args.args[0]
         cog.evaluate.assert_awaited_once()
     asyncio.run(check())
 
@@ -324,12 +324,12 @@ def test_shared_inbox_confirmation_opens_the_same_review(monkeypatch):
         start = datetime.now(timezone.utc) + timedelta(hours=1)
 
         await cog.confirm(
-            interaction, 500, "Wolves ML | +100", start.isoformat(), "1.25", "",
+            interaction, 500, "Wolves ML | +100", start.isoformat(), "1.75", "",
             shared_inbox_channel_id=100,
         )
 
         cog.store.open_v3.assert_called_once()
-        assert cog.store.open_v3.call_args.args[3]["units"] == 1.25
+        assert cog.store.open_v3.call_args.args[3]["units"] == 1.75
         channel.send.assert_awaited_once()
         cog.evaluate.assert_awaited_once()
     asyncio.run(check())
@@ -856,7 +856,7 @@ def test_unknown_channel_does_not_trigger_prompt_reissue(monkeypatch):
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("units", ["0", "1.01", "4", "nan"])
+@pytest.mark.parametrize("units", ["0", "0.25", "1.01", "4", "nan"])
 def test_invalid_modal_units_do_not_claim_publication(monkeypatch, units):
     async def check():
         cog, _, _ = make_cog(monkeypatch)
@@ -870,32 +870,33 @@ def test_invalid_modal_units_do_not_claim_publication(monkeypatch, units):
     asyncio.run(check())
 
 
-def test_author_supplied_units_publish_regular_tracked_free_play(monkeypatch):
+@pytest.mark.parametrize("units", [0.5, 1.5])
+def test_author_supplied_units_publish_regular_tracked_free_play(monkeypatch, units):
     async def check():
         cog, channel, prompt = make_cog(monkeypatch)
         channel.id = module.CONFIRMATION_CHANNEL_ID
         row = saved_row()
         row.update(state="failed", error="saved review unavailable")
-        row["review"]["parsed"]["units"] = 0.5
+        row["review"]["parsed"]["units"] = units
         row["review"]["personal_free_play"] = {
-            "state": "sending", "prompt_channel_id": "200", "prompt_message_id": "900",
+            "state": "sending", "prompt_channel_id": "200", "prompt_message_id": "900", "provided_by": "42",
         }
         cog.store.get.return_value = row
         cog.store.claim_personal_free_play_units.return_value = True
         cog.store.complete_personal_free_play.return_value = True
         interaction = SimpleNamespace(guild_id=123, channel_id=200, user=SimpleNamespace(id=42))
 
-        message, play_id = await cog.submit_free_play_units(interaction, 500, 900, "0.5")
+        message, play_id = await cog.submit_free_play_units(interaction, 500, 900, str(units))
 
         assert message.id == 1000 and play_id == 7
         cog.store.claim_personal_free_play_units.assert_called_once_with(
-            500, module.FREE_PLAYS_CHANNEL_ID, 42, 200, 900, 0.5,
+            500, module.FREE_PLAYS_CHANNEL_ID, 42, 200, 900, units,
         )
-        assert cog.publisher.official.create_play_record.call_args.kwargs["units"] == 0.5
+        assert cog.publisher.official.create_play_record.call_args.kwargs["units"] == units
         assert cog.publisher.official.create_play_record.call_args.kwargs["tracking_scope"] == "capper"
         cog.store.complete_personal_free_play.assert_called_once_with(500, module.FREE_PLAYS_CHANNEL_ID, 1000, 7)
         prompt.edit.assert_awaited_once()
-        assert "selected 0.5u" in prompt.edit.call_args.kwargs["content"]
+        assert f"selected {units:g}u" in prompt.edit.call_args.kwargs["content"]
     asyncio.run(check())
 
 
@@ -1348,7 +1349,7 @@ def review_thread(thread_id=500):
     thread = Mock(spec=discord.Thread)
     thread.id, thread.parent_id = thread_id, module.CAPPER_BALLOT_CHANNEL_ID
     thread.owner_id = 42
-    thread.name = "1u Wolves ML"
+    thread.name = "1.5u Wolves ML"
     thread.guild = SimpleNamespace(id=123)
     thread.archived, thread.locked = False, False
     thread.fetch_message = AsyncMock()
@@ -1464,8 +1465,9 @@ def test_submission_acknowledgement_is_required_before_image_intake(monkeypatch,
     ("New Jersey Devils", "Put your stake in the post title"),
     ("-2u Devils PL", "The -2u stake in your post title is not allowed."),
     ("Devils PL \u22121.25 units", "The -1.25u stake in your post title is not allowed."),
-    (".2u Devils PL", "Put your stake in the post title"),
+    (".2u Devils PL", "The 0.2u stake in your post title is not allowed."),
     ("4u Devils PL", "The 4u stake in your post title is not allowed."),
+    ("1.25u Devils PL", "The 1.25u stake in your post title is not allowed."),
     ("1.1u Devils PL", "0.25u increments"),
     ("1.5u Devils PL", None),
 ])
@@ -1500,7 +1502,7 @@ def test_renaming_a_ballot_post_requeues_it(monkeypatch):
     async def check():
         cog, _, _ = make_cog(monkeypatch)
         before, after = review_thread(), review_thread()
-        after.name = "1.5u Wolves ML"
+        after.name = "1.75u Wolves ML"
         await cog.on_thread_update(before, before)
         assert cog.intake_queue.empty()
         await cog.on_thread_update(before, after)

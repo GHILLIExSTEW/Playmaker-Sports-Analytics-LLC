@@ -54,7 +54,7 @@ SUBMISSION_NOTICE = (
     "Or use **SHARE SLIPS HERE**. "
     "Members see it. Hide names, IDs, balances and barcodes.\n"
     "3. In your post, tap **Confirm play details**, then **Open form** within 3 minutes. "
-    "Check every leg, odds and earliest start time. Your title stake (1u-3u, 0.25u steps) is pre-filled. "
+    "Check every leg, odds and earliest start time. Your title stake (1.5u-3u, 0.25u steps) is pre-filled. "
     "Submit and get required approval before play starts.\n\n"
     f"**Do not submit in <#{OFFICIAL_CHANNEL_ID}>.** The bot creates a thread there for each approved pick. "
     "Tailing is optional, not approval.\n\n"
@@ -64,7 +64,7 @@ SUBMISSION_NOTICE = (
     "- No peer approval for your first 3 official picks per Eastern day (4 for the randomly chosen daily lead). "
     "Each extra pick needs one other active capper's approval. All odds rules still apply.\n"
     "- Each pick counts once for the team at your stake and only on your record as the author.\n"
-    "- If eligible, opt in to Free Plays (0.25u to 1.5u in 0.25u steps). Nothing posts automatically to Free Plays.\n\n"
+    "- If eligible, opt in to Free Plays (0.5u to 1.5u in 0.25u steps). Nothing posts automatically to Free Plays.\n\n"
     "**Privacy**\n"
     "Images go to OpenAI for extraction, not training. No link? If staff enable lookup, confirmed picks (not images) "
     "go to Unabated/Gambly for book buttons; odds may differ. "
@@ -229,7 +229,7 @@ class SlipConfirmation(discord.ui.Modal, title="Confirm your play"):
         )
         units = row["review"]["parsed"].get("units")
         self.units = discord.ui.TextInput(
-            label="Your official stake (1-3u, in 0.25u steps)",
+            label="Your official stake (1.5-3u, in 0.25u steps)",
             placeholder="For example: 1.5",
             default=f"{units:g}" if isinstance(units, float) else str(units or ""),
             max_length=6,
@@ -262,7 +262,7 @@ class FreePlayUnitsModal(discord.ui.Modal, title="Choose Free Play units"):
         super().__init__(timeout=300)
         self.cog, self.ballot_id, self.prompt_id = cog, ballot_id, prompt_id
         self.units = discord.ui.TextInput(
-            label="Unit stake (above 0, max 1u)",
+            label="Unit stake (0.5-1.5u, 0.25u steps)",
             placeholder="For example: 0.5 or 1",
             min_length=1,
             max_length=6,
@@ -303,7 +303,7 @@ class FreePlayOptInModal(discord.ui.Modal, title="Opt in to a Free Play"):
         super().__init__(timeout=300)
         self.cog, self.ballot_id = cog, ballot_id
         self.units = discord.ui.TextInput(
-            label="Stake (above 0, max 1.5u, 0.25u steps)",
+            label="Stake (0.5-1.5u, 0.25u steps)",
             placeholder="For example: 0.75 or 1.5",
             min_length=1,
             max_length=6,
@@ -1298,7 +1298,7 @@ class CapperSlipReviews(commands.Cog):
             return
         stake = ImagePlayService.extract_units_from_text(thread.name)
         if stake is None:
-            stake_error = "Put your stake in the post title (1u to 3u in 0.25u steps), e.g. `1.5u Devils PL`."
+            stake_error = "Put your stake in the post title (1.5u to 3u in 0.25u steps), e.g. `1.5u Devils PL`."
         elif error := PlayService.validate_official_units(stake):
             stake_error = f"The {stake:g}u stake in your post title is not allowed. {error}"
         else:
@@ -1824,7 +1824,7 @@ class CapperSlipReviews(commands.Cog):
         try:
             units = float(units_text.strip())
         except ValueError as exc:
-            raise ValueError("Enter a numeric unit stake greater than 0 and no more than 1.") from exc
+            raise ValueError("Enter a numeric unit stake from 0.5u to 1.5u in 0.25u steps.") from exc
         if error := PlayService.validate_free_play_units(units):
             raise ValueError(error)
         if FREE_PLAYS_CHANNEL_ID is None or CONFIRMATION_CHANNEL_ID is None:
@@ -1876,7 +1876,7 @@ class CapperSlipReviews(commands.Cog):
         review = row["review"]
         parsed = review["parsed"]
         raw_units = parsed.get("units")
-        if row.get("policy_version") == "slip-v3":
+        if row.get("policy_version") == "slip-v3" or (review.get("personal_free_play") or {}).get("provided_by"):
             error = PlayService.validate_free_play_units(raw_units)
             if error:
                 raise ValueError(error)

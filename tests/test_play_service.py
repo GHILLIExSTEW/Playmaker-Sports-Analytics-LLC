@@ -79,22 +79,22 @@ def test_official_odds_follow_leg_specific_combined_caps(odds, error):
         assert error in result
 
 
-@pytest.mark.parametrize("units", ["1", "1.25", "2.75", "3"])
-def test_official_stakes_allow_quarter_units_between_one_and_three(units):
+@pytest.mark.parametrize("units", ["1.5", "1.75", "2.75", "3"])
+def test_official_stakes_allow_quarter_units_between_one_and_a_half_and_three(units):
     assert PlayService.validate_official_units(units) is None
 
 
-@pytest.mark.parametrize("units", ["0.75", "1.1", "3.25", "nan", "inf", "unknown"])
+@pytest.mark.parametrize("units", ["0.75", "1", "1.25", "1.6", "3.25", "nan", "inf", "unknown"])
 def test_official_stakes_reject_out_of_range_or_non_quarter_units(units):
     assert PlayService.validate_official_units(units) is not None
 
 
-@pytest.mark.parametrize("units", ["0.25", "0.5", "1", "1.25", "1.5"])
-def test_free_play_stakes_allow_positive_quarter_units_through_one_and_a_half(units):
+@pytest.mark.parametrize("units", ["0.5", "0.75", "1", "1.25", "1.5"])
+def test_free_play_stakes_allow_quarter_units_from_half_to_one_and_a_half(units):
     assert PlayService.validate_free_play_units(units) is None
 
 
-@pytest.mark.parametrize("units", ["0", "1.01", "1.75", "nan", "inf"])
+@pytest.mark.parametrize("units", ["0", "0.25", "1.01", "1.75", "nan", "inf"])
 def test_free_play_stakes_reject_invalid_or_over_cap_units(units):
     assert PlayService.validate_free_play_units(units) is not None
 
