@@ -181,10 +181,3 @@ class PlayService:
             return int(text)
         except ValueError as exc:
             raise ValueError("Odds must be an integer like -110 or +164") from exc
-
-    @staticmethod
-    def status_for_settlement(result: str) -> str:
-        normalized = (result or "").strip().lower()
-        if normalized in {"win", "loss", "void", "partial", "regraded"}:
-            return normalized
-        return "open"

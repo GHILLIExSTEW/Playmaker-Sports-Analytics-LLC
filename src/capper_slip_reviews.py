@@ -1682,21 +1682,6 @@ class CapperSlipReviews(commands.Cog):
         )
         await self.edit_prompt(channel, prompt, embed=embed, view=None)
 
-    @staticmethod
-    def capper_units_error(row: dict) -> str | None:
-        parsed = ((row.get("review") or {}).get("parsed") or {})
-        units = parsed.get("units")
-        if units is None or str(units).strip() == "":
-            return "The capper did not supply a unit stake."
-        error = PlayService.validate_capper_units(units)
-        if error:
-            return error
-        if float(units) <= 0:
-            return "Units must be greater than zero."
-        if len(parsed.get("legs") or []) >= 2 and float(units) > 1:
-            return "Parlays can never be staked above 1 unit."
-        return None
-
     async def post_or_request_personal_free_play(
         self, row: dict, reason: str,
     ) -> tuple[discord.Message, int] | None:
@@ -1782,41 +1767,6 @@ class CapperSlipReviews(commands.Cog):
         except discord.NotFound:
             logger.info("rejected_capper_review_thread_already_deleted thread=%s", review_channel.id)
         await asyncio.to_thread(self.records.store.source_deleted, str(row["message_id"]))
-
-    async def request_personal_free_play_units(self, row: dict, reason: str) -> discord.Message | None:
-        if FREE_PLAYS_CHANNEL_ID is None or CONFIRMATION_CHANNEL_ID is None:
-            raise RuntimeError("Free Plays or team discussion channel is not configured.")
-        delivery = (row.get("review") or {}).get("personal_free_play") or {}
-        if delivery.get("state") == "awaiting_units":
-            return None
-        if delivery:
-            raise RuntimeError(f"Free Play delivery is already marked {delivery.get('state', 'in flight')}.")
-        claimed = await asyncio.to_thread(
-            self.store.claim_personal_free_play_units_request,
-            int(row["message_id"]), FREE_PLAYS_CHANNEL_ID, reason[:1000],
-        )
-        if not claimed:
-            raise RuntimeError("The one-time unit request claim was not available.")
-        channel = await self.publisher.resolve_channel(
-            CONFIRMATION_CHANNEL_ID, "CONFIRMATION_CHANNEL_ID", required=True,
-        )
-        if channel is None or channel.guild.id != GUILD_ID:
-            raise RuntimeError("The configured team discussion channel is unavailable.")
-        author_id = int(row["review"]["author_id"])
-        prompt = await channel.send(
-            f"<@{author_id}> this slip did not qualify as an official pick. "
-            "Choose the unit stake for its regular Free Plays card below; it will post automatically after you submit "
-            "(maximum 1u).",
-            view=self.free_play_units_view(int(row["message_id"])),
-            allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=author_id)]),
-        )
-        completed = await asyncio.to_thread(
-            self.store.complete_personal_free_play_units_request,
-            int(row["message_id"]), FREE_PLAYS_CHANNEL_ID, channel.id, prompt.id,
-        )
-        if not completed:
-            raise RuntimeError("The unit prompt was sent, but its message marker was not saved.")
-        return prompt
 
     async def submit_free_play_units(
         self, interaction: discord.Interaction, message_id: int, prompt_id: int, units_text: str,

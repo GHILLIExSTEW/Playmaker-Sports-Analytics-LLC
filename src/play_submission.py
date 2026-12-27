@@ -296,32 +296,6 @@ class PlaySubmission(commands.Cog):
         await self.announce_play(payload, interaction.user.display_name, message, message)
         logger.info("play_complete interaction=%s play_id=%s", interaction.id, payload["play_id"])
 
-    async def import_image_command(self, interaction: discord.Interaction, image: discord.Attachment) -> None:
-        if not interaction.guild:
-            await interaction.response.send_message("This command can only be used in a guild.", ephemeral=True)
-            return
-        if not can_post_plays(interaction.user, self.is_tracked_operator):
-            await interaction.response.send_message("You do not have permission to post plays.", ephemeral=True)
-            return
-        if interaction.channel_id != CAPPER_CHANNEL_ID and not (self.get_testing() and interaction.channel_id == TEST_CHANNEL_ID):
-            await interaction.response.send_message(f"Submit personal plays in <#{CAPPER_CHANNEL_ID}>. Official plays come from finalized slip reviews.", ephemeral=True)
-            return
-        if not image.content_type or not image.content_type.startswith("image/"):
-            await interaction.response.send_message("Attach an image file.", ephemeral=True)
-            return
-        await interaction.response.defer(ephemeral=True)
-        try:
-            parsed = require_leg_odds(await asyncio.to_thread(self.images.extract_play, image.url))
-            parsed["image_url"] = image.url
-        except Exception as exc:
-            logger.exception("image_play_extract_failed interaction=%s", interaction.id)
-            await interaction.followup.send(f"Could not read that image: {exc}", ephemeral=True)
-            return
-        await interaction.followup.send(
-            embed=build_image_review_embed(parsed), content="Review the detected play before recording it:",
-            view=ConfirmImageView(self, interaction.user.id, parsed), ephemeral=True,
-        )
-
     @app_commands.command(name="play", description="Record a play manually without an image")
     async def play_command(self, interaction: discord.Interaction) -> None:
         logger.info("play_command_received interaction=%s user=%s channel=%s", interaction.id, interaction.user.id, interaction.channel_id)

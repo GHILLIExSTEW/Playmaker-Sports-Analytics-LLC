@@ -19,7 +19,7 @@ def outstanding_plays() -> list[dict]:
     client = play_features_service._client()
     plays = play_features_service._all(lambda: client.table("plays").select(
         "id,user_id,units,odds,legs,status,message_id,team_name,created_at"
-    ).in_("status", OUTSTANDING).order("id"))
+    ).eq("tracking_scope", "official").in_("status", OUTSTANDING).order("id"))
     if not plays:
         return []
     ids = [int(play["id"]) for play in plays]

@@ -103,11 +103,6 @@ OPERATOR_ROLE_IDS = {
     if role_id.strip().isdigit()
 }
 
-def parse_csv_values(name: str) -> list[str]:
-    raw = os.getenv(name, "")
-    return [item.strip() for item in raw.split(",") if item.strip()]
-
-
 OPENAI_VISION_MODELS = [item.strip() for item in OPENAI_VISION_MODELS_RAW.split(",") if item.strip()]
 if not OPENAI_VISION_MODELS:
     OPENAI_VISION_MODELS = [OPENAI_VISION_MODEL]

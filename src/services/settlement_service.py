@@ -51,8 +51,3 @@ class SettlementService:
             raise ValueError("Odds cannot be zero.")
 
         return {"legs_left": legs_value, "odds": odds_value}
-
-    @staticmethod
-    def regrade_summary(play_text: str, legs_left: int, odds: int) -> str:
-        note = play_text.strip() or "No notes"
-        return f"Regraded: {legs_left}-leg • {odds} • {note[:180]}"

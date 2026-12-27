@@ -398,10 +398,6 @@ class PlayFeaturesService:
 
         return self._all(build)
 
-    def user_id_for_discord(self, discord_user_id: int) -> int | None:
-        rows = self.db.select("users", "id", {"discord_user_id": str(discord_user_id)}).data
-        return int(rows[0]["id"]) if rows else None
-
     def personal_stats(
         self, discord_user_id: int, now: datetime | None = None, *,
         is_capper: bool = False, capper_start_date: date | None = None,
