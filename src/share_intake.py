@@ -22,7 +22,8 @@ logger = logging.getLogger("official_play_bot")
 INBOX_TITLE = "SHARE SLIPS HERE"
 INBOX_TEXT = (
     "Share one sportsbook link or slip image per message in this thread. "
-    "Choose **Official** or **Free Play**, then enter your stake. "
+    "Enter your stake: 0.5–1.5u routes to Free Plays; 1.75–3u routes to Official review. "
+    "Stakes use 0.25u increments. "
     "The bot creates a separate post and opens the usual review; confirm the details there. "
     "Official submissions still require the handshake on READ FIRST. "
     "Your shared message stays here until the day's Official and Free Plays settle. "
@@ -54,8 +55,7 @@ def update_entry(message_id: int, values: dict, expected: dict) -> bool:
 def choice_view(message_id: int) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
     for action, label, style in (
-        ("official", "Official", discord.ButtonStyle.primary),
-        ("free", "Free Play", discord.ButtonStyle.success),
+        ("stake", "Enter stake", discord.ButtonStyle.primary),
         ("cancel", "Cancel", discord.ButtonStyle.secondary),
     ):
         view.add_item(discord.ui.Button(label=label, style=style, custom_id=f"pm:share:{message_id}:{action}"))
@@ -109,19 +109,19 @@ def shared_content(message) -> tuple[str, list]:
 
 
 class SharedStakeModal(discord.ui.Modal, title="Choose your stake"):
-    def __init__(self, cog: ShareIntake, message_id: int, kind: str) -> None:
+    def __init__(self, cog: ShareIntake, message_id: int) -> None:
         super().__init__(timeout=300)
-        self.cog, self.message_id, self.kind = cog, message_id, kind
+        self.cog, self.message_id = cog, message_id
         self.units = discord.ui.TextInput(
-            label="Official: 1.5–3u" if kind == "official" else "Free Play: 0.5–1.5u",
-            placeholder="For example: 1.5 (enter only the number)", min_length=1, max_length=6,
+            label="Free: 0.5–1.5u; Official: 1.75–3u",
+            placeholder="0.25u steps, e.g. 1.5 or 1.75", min_length=1, max_length=6,
         )
         self.add_item(self.units)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
         try:
-            await self.cog.submit(interaction, self.message_id, self.kind, str(self.units))
+            await self.cog.submit(interaction, self.message_id, str(self.units))
         except ValueError as exc:
             await interaction.followup.send(str(exc)[:700], ephemeral=True)
         except Exception as exc:
@@ -258,7 +258,7 @@ class ShareIntake(commands.Cog):
         if not await asyncio.to_thread(update_entry, message.id, {"state": "prompting"}, {"state": "awaiting"}):
             return
         prompt = await message.channel.send(
-            f"<@{message.author.id}>, choose how to submit [your shared slip]({message.jump_url}):",
+            f"<@{message.author.id}>, enter the stake for [your shared slip]({message.jump_url}):",
             view=choice_view(message.id),
             allowed_mentions=discord.AllowedMentions(
                 users=[discord.Object(id=message.author.id)], roles=False, everyone=False,
@@ -334,7 +334,7 @@ class ShareIntake(commands.Cog):
                     "The confirmation could not be opened. Staff have been alerted.", ephemeral=True,
                 )
             return
-        match = re.fullmatch(r"pm:share:(\d{1,20}):(official|free|cancel)", custom_id)
+        match = re.fullmatch(r"pm:share:(\d{1,20}):(stake|official|free|cancel)", custom_id)
         if not match:
             return
         message_id, action = int(match.group(1)), match.group(2)
@@ -343,7 +343,7 @@ class ShareIntake(commands.Cog):
             await interaction.response.send_message("This share prompt is not available here.", ephemeral=True)
             return
         if action != "cancel":
-            await interaction.response.send_modal(SharedStakeModal(self, message_id, action))
+            await interaction.response.send_modal(SharedStakeModal(self, message_id))
             return
         await interaction.response.defer(ephemeral=True)
         try:
@@ -365,12 +365,14 @@ class ShareIntake(commands.Cog):
             await self.staff_alert("shared_slip_interaction", f"Shared slip {message_id} failed: {str(exc)[:800]}")
             await interaction.followup.send("The bot could not process this share; staff were alerted.", ephemeral=True)
 
-    async def submit(self, interaction: discord.Interaction, message_id: int, kind: str, units_text: str) -> None:
+    async def submit(self, interaction: discord.Interaction, message_id: int, units_text: str) -> None:
         units_text = normalize_shared_units(units_text)
-        error = (PlayService.validate_official_units(units_text) if kind == "official"
-                 else PlayService.validate_free_play_units(units_text))
-        if error:
-            raise ValueError(error)
+        if PlayService.validate_free_play_units(units_text) is None:
+            kind = "free"
+        elif PlayService.validate_official_units(units_text) is None:
+            kind = "official"
+        else:
+            raise ValueError("Stake must be from 0.5u to 3u in 0.25u increments.")
         entry = await asyncio.to_thread(get_entry, message_id)
         if (not entry or entry["state"] != "ready" or interaction.guild_id != GUILD_ID
                 or str(interaction.channel_id) != entry["thread_id"]
@@ -430,6 +432,48 @@ class ShareIntake(commands.Cog):
                 await interaction.followup.send(f"Created your Free Play post: {created.thread.jump_url}", ephemeral=True)
         except Exception as exc:
             raise RuntimeError("The shared submission may have been created; staff must verify it before retrying.") from exc
+
+    async def route_ballot_free_play(self, message: discord.Message, author: discord.Member, units: float) -> None:
+        if self.get_testing():
+            raise ValueError("Slip intake is paused while testing mode is on.")
+        if PlayService.validate_free_play_units(units):
+            raise ValueError("The ballot stake is not a valid Free Play stake.")
+        text, images = shared_content(message)
+        forum = await self.resolve_channel(FREE_PLAYS_CHANNEL_ID, "FREE_PLAYS_CHANNEL_ID", required=True)
+        if not isinstance(forum, discord.ForumChannel) or forum.guild.id != GUILD_ID:
+            raise ValueError("The Free Plays forum is unavailable.")
+        files = [await attachment.to_file() for attachment in images]
+        try:
+            values = {
+                "message_id": str(message.id), "thread_id": str(message.channel.id),
+                "author_id": str(author.id), "submitted_at": message.created_at.isoformat(),
+                "state": "sending", "kind": "free", "source_kind": "ballot",
+            }
+            if not await asyncio.to_thread(claim, "capper_share_entries", values, "message_id"):
+                return
+            try:
+                created = await forum.create_thread(
+                    name=f"{Decimal(str(units)):g}u Shared slip", content=text or None, files=files,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+                if not await asyncio.to_thread(
+                    update_entry, message.id, {"state": "created", "target_thread_id": str(created.thread.id)},
+                    {"state": "sending", "kind": "free", "source_kind": "ballot"},
+                ):
+                    raise RuntimeError(f"Created Free Play thread {created.thread.id} could not be linked.")
+                await self.dispatch(str(message.id), created.thread.id, "free", author)
+                await message.channel.send(
+                    f"<@{author.id}>, your stake routes to Free Plays. Review and confirm your play here: "
+                    f"{created.thread.jump_url}",
+                    allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=author.id)]),
+                )
+            except Exception as exc:
+                raise RuntimeError(
+                    "The Free Play may have been created; staff must verify it before retrying."
+                ) from exc
+        finally:
+            for file in files:
+                file.close()
 
     async def dispatch(self, message_id: str, thread_id: int, kind: str, author: discord.Member) -> None:
         if not self.is_tracked_operator(author):

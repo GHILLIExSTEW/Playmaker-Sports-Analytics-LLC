@@ -23,6 +23,13 @@ def shared_entry(thread_id: int) -> dict | None:
     return rows[0] if rows else None
 
 
+def routed_ballot_entry(thread_id: int) -> dict | None:
+    rows = supabase_service.select(
+        "capper_share_entries", "message_id", {"message_id": str(thread_id), "source_kind": "ballot"},
+    ).data or []
+    return rows[0] if rows else None
+
+
 def bind_shared_free_play(thread_id: int, author_id: int, play_id: int) -> bool:
     result = supabase_service._execute(
         lambda: supabase_service._ensure_client().rpc("bind_shared_free_play", {

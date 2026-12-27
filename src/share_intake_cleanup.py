@@ -69,7 +69,7 @@ def _day(value):
 
 
 def _entries():
-    return _pages("capper_share_entries", ENTRY_COLUMNS, "message_id", [])
+    return _pages("capper_share_entries", ENTRY_COLUMNS, "message_id", [("eq", "source_kind", "share")])
 
 
 def _publication_day(play):

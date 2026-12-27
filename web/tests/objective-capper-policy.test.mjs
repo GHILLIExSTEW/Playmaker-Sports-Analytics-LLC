@@ -30,6 +30,7 @@ async function setup(t) {
   `)
   await db.exec(await readFile(new URL('../../supabase/migrations/20261129010000_objective_capper_play_policy.sql', import.meta.url), 'utf8'))
   await db.exec(await readFile(new URL('../../supabase/migrations/20261227000000_play_unit_ranges.sql', import.meta.url), 'utf8'))
+  await db.exec(await readFile(new URL('../../supabase/migrations/20261227202400_official_stake_routing.sql', import.meta.url), 'utf8'))
   return db
 }
 
@@ -51,7 +52,7 @@ async function finalize(db, id) {
 test('objective rules reject an ineligible slip without auto-publishing and allow explicit Free Play opt-in', async (t) => {
   const db = await setup(t)
   const legs = [1, 2, 3, 4].map((number) => ({ selection: `Team ${number}`, odds: 100 }))
-  await openSlip(db, '500', '42', ['42', '43'], { legs, units: 1.5 })
+  await openSlip(db, '500', '42', ['42', '43'], { legs, units: 1.75 })
 
   const decision = await finalize(db, '500')
 
@@ -79,15 +80,15 @@ test('new stake ranges apply to official and both Free Play claim paths', async 
   }])
   await db.exec("update public.plays set status='win' where id=1")
   const legs = [{ selection: 'Team A', odds: -110 }]
-  for (const [id, units] of [['601', 1], ['602', 1.25], ['603', 1.6], ['604', 3.25]]) {
+  for (const [id, units] of [['601', 1], ['602', 1.25], ['603', 1.6], ['604', 3.25], ['605', 1.5]]) {
     await assert.rejects(openSlip(db, id, '42', ['42', '43'], { legs, units }), /author stake/)
   }
-  for (const [id, units] of [['605', 1.5], ['606', 1.75], ['607', 3]]) {
+  for (const [id, units] of [['606', 1.75], ['607', 3]]) {
     await openSlip(db, id, '42', ['42', '43'], { legs, units })
   }
 
   const ineligibleLegs = [1, 2, 3, 4].map((n) => ({ selection: `Team ${n}`, odds: 100 }))
-  await openSlip(db, '608', '42', ['42', '43'], { legs: ineligibleLegs, units: 1.5 })
+  await openSlip(db, '608', '42', ['42', '43'], { legs: ineligibleLegs, units: 1.75 })
   await finalize(db, '608')
   for (const units of [0.25, 0.6, 1.75]) {
     assert.equal((await db.query(

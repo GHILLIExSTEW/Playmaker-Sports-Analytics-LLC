@@ -30,7 +30,7 @@ from src.services.official_play_service import OfficialPlayService
 from src.services.play_service import MAX_FREE_PLAY_UNITS, PlayService
 from src.services.sportsbook_share import extract_shared_play, slip_image, sportsbook_share
 from src.services.supabase_service import supabase_service
-from src.share_source import SharedSource, cancel_shared_slip, shared_entry
+from src.share_source import SharedSource, cancel_shared_slip, routed_ballot_entry, shared_entry
 from src.capper_review_records import ReviewRecords
 from src.services.slip_review_service import (
     SlipReviewStore, confirmed_entry_payout, confirmed_legs, friendly_time, parse_cutoff,
@@ -49,12 +49,13 @@ SUBMISSION_NOTICE = (
     "**How to submit an official pick**\n"
     f"1. React {ACKNOWLEDGEMENT_EMOJI} here first. This READ FIRST thread is read-only. "
     "Unacknowledged posts are deleted. React here and repost.\n"
-    f"2. Create **one post per slip** in <#{CAPPER_BALLOT_CHANNEL_ID}>. Put stake in title (e.g. 1.5u Lakers ML). "
+    f"2. Create **one post per slip** in <#{CAPPER_BALLOT_CHANNEL_ID}>. Put stake in title (e.g. 1.75u Lakers ML). "
     "Attach one JPEG, PNG or WebP (10 MB max); the body may be blank. Optional: one sportsbook link with image/full preview. "
+    "0.5u-1.5u: Free Plays; 1.75u-3u: Official review. "
     "Or use **SHARE SLIPS HERE**. "
     "Members see it. Hide names, IDs, balances and barcodes.\n"
     "3. In your post, tap **Confirm play details**, then **Open form** within 3 minutes. "
-    "Check every leg, odds and earliest start time. Your title stake (1.5u-3u, 0.25u steps) is pre-filled. "
+    "Check every leg, odds and earliest start time. Your title stake (1.75u-3u, 0.25u steps) is pre-filled. "
     "Submit and get required approval before play starts.\n\n"
     f"**Do not submit in <#{OFFICIAL_CHANNEL_ID}>.** The bot creates a thread there for each approved pick. "
     "Tailing is optional, not approval.\n\n"
@@ -64,13 +65,12 @@ SUBMISSION_NOTICE = (
     "- No peer approval for your first 3 official picks per Eastern day (4 for the randomly chosen daily lead). "
     "Each extra pick needs one other active capper's approval. All odds rules still apply.\n"
     "- Each pick counts once for the team at your stake and only on your record as the author.\n"
-    "- If eligible, opt in to Free Plays (0.5u to 1.5u in 0.25u steps). Nothing posts automatically to Free Plays.\n\n"
+    "- If an Official submission is ineligible, opt in to Free Plays if offered (0.5u to 1.5u in 0.25u steps).\n\n"
     "**Privacy**\n"
     "Images go to OpenAI for extraction, not training. No link? If staff enable lookup, confirmed picks (not images) "
     "go to Unabated/Gambly for book buttons; odds may differ. "
-    "At 3 AM Eastern, completed reviews move to private owner "
-    "records and are deleted here. Unresolved records stay protected. Archives expire 365 days after resolution. "
-    "Capper, bet, approval and result summaries remain for stats. Backups and others' copies may persist.\n"
+    "Completed reviews move to private records at 3 AM Eastern. Unresolved reviews stay; archives expire 365 days "
+    "after resolution. Capper, bet, approval and result summaries remain; backups and others' copies may persist.\n"
     "Access, corrections or deletion: contact the owner or support@playmakersportsanalytics.com."
 )
 
@@ -229,8 +229,8 @@ class SlipConfirmation(discord.ui.Modal, title="Confirm your play"):
         )
         units = row["review"]["parsed"].get("units")
         self.units = discord.ui.TextInput(
-            label="Your official stake (1.5-3u, in 0.25u steps)",
-            placeholder="For example: 1.5",
+            label="Your official stake (1.75-3u, in 0.25u steps)",
+            placeholder="For example: 1.75",
             default=f"{units:g}" if isinstance(units, float) else str(units or ""),
             max_length=6,
         )
@@ -1252,6 +1252,8 @@ class CapperSlipReviews(commands.Cog):
             author_id = int(entry["author_id"])
         else:
             author_id = message.author.id
+            if await asyncio.to_thread(routed_ballot_entry, thread.id):
+                return
         member = forum.guild.get_member(author_id) or await retry_discord(forum.guild.fetch_member, author_id)
         if message.author.bot:
             message = SharedSource(message, member)
@@ -1298,7 +1300,16 @@ class CapperSlipReviews(commands.Cog):
             return
         stake = ImagePlayService.extract_units_from_text(thread.name)
         if stake is None:
-            stake_error = "Put your stake in the post title (1.5u to 3u in 0.25u steps), e.g. `1.5u Devils PL`."
+            stake_error = "Put your stake in the post title (1.75u to 3u in 0.25u steps), e.g. `1.75u Devils PL`."
+        elif not isinstance(message, SharedSource) and PlayService.validate_free_play_units(stake) is None:
+            sharing = self.bot.get_cog("ShareIntake")
+            if sharing is None:
+                raise RuntimeError("Automatic Free Play routing is unavailable.")
+            try:
+                await sharing.route_ballot_free_play(message, member, stake)
+            except ValueError as exc:
+                await self.reject_intake(message, str(exc), title=thread.name)
+            return
         elif error := PlayService.validate_official_units(stake):
             stake_error = f"The {stake:g}u stake in your post title is not allowed. {error}"
         else:

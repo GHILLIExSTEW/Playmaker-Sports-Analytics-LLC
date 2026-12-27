@@ -52,6 +52,7 @@ def make_cog(monkeypatch):
     monkeypatch.setattr(module, "GUILD_ID", 123)
     monkeypatch.setattr(module, "CONFIRMATION_CHANNEL_ID", 200)
     monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 300)
+    monkeypatch.setattr(module, "routed_ballot_entry", lambda _: None)
     monkeypatch.setattr(health, "GUILD_ID", 123)
     channel = SimpleNamespace(
         id=module.CAPPER_BALLOT_CHANNEL_ID, guild=SimpleNamespace(id=123),
@@ -1349,7 +1350,7 @@ def review_thread(thread_id=500):
     thread = Mock(spec=discord.Thread)
     thread.id, thread.parent_id = thread_id, module.CAPPER_BALLOT_CHANNEL_ID
     thread.owner_id = 42
-    thread.name = "1.5u Wolves ML"
+    thread.name = "1.75u Wolves ML"
     thread.guild = SimpleNamespace(id=123)
     thread.archived, thread.locked = False, False
     thread.fetch_message = AsyncMock()
@@ -1467,9 +1468,8 @@ def test_submission_acknowledgement_is_required_before_image_intake(monkeypatch,
     ("Devils PL \u22121.25 units", "The -1.25u stake in your post title is not allowed."),
     (".2u Devils PL", "The 0.2u stake in your post title is not allowed."),
     ("4u Devils PL", "The 4u stake in your post title is not allowed."),
-    ("1.25u Devils PL", "The 1.25u stake in your post title is not allowed."),
     ("1.1u Devils PL", "0.25u increments"),
-    ("1.5u Devils PL", None),
+    ("1.75u Devils PL", None),
 ])
 def test_post_title_stake_is_required_before_image_intake(monkeypatch, title, problem):
     async def check():
@@ -1498,10 +1498,48 @@ def test_post_title_stake_is_required_before_image_intake(monkeypatch, title, pr
     asyncio.run(check())
 
 
+@pytest.mark.parametrize(("title", "units"), [
+    ("0.5u Devils PL", 0.5), ("1.5u Devils PL", 1.5),
+])
+def test_direct_free_stake_routes_without_official_review(monkeypatch, title, units):
+    cog, _, _ = make_cog(monkeypatch)
+    forum, thread = forum_channel(), review_thread()
+    thread.name = title
+    message = SimpleNamespace(
+        id=500, created_at=datetime.now(timezone.utc), author=SimpleNamespace(id=42, bot=False),
+        content="", attachments=[SimpleNamespace(id=700, content_type="image/png")], channel=thread,
+    )
+    thread.fetch_message.return_value = message
+    router = SimpleNamespace(route_ballot_free_play=AsyncMock())
+    cog.bot.get_cog.return_value = router
+    cog.intake = AsyncMock()
+
+    asyncio.run(cog.discover_thread(forum, thread, since=datetime(2026, 1, 1, tzinfo=timezone.utc)))
+
+    router.route_ballot_free_play.assert_awaited_once_with(message, forum.guild.get_member(42), units)
+    cog.intake.assert_not_awaited()
+
+
+def test_already_routed_ballot_cannot_become_official_after_rename(monkeypatch):
+    cog, _, _ = make_cog(monkeypatch)
+    monkeypatch.setattr(module, "routed_ballot_entry", lambda _: {"message_id": "500"})
+    forum, thread = forum_channel(), review_thread()
+    thread.name = "2u Devils PL"
+    thread.fetch_message.return_value = SimpleNamespace(
+        created_at=datetime.now(timezone.utc), author=SimpleNamespace(id=42, bot=False),
+    )
+    cog.intake = AsyncMock()
+
+    asyncio.run(cog.discover_thread(forum, thread, since=datetime(2026, 1, 1, tzinfo=timezone.utc)))
+
+    cog.intake.assert_not_awaited()
+
+
 def test_renaming_a_ballot_post_requeues_it(monkeypatch):
     async def check():
         cog, _, _ = make_cog(monkeypatch)
         before, after = review_thread(), review_thread()
+        before.name = "1.5u Wolves ML"
         after.name = "1.75u Wolves ML"
         await cog.on_thread_update(before, before)
         assert cog.intake_queue.empty()
@@ -1550,7 +1588,7 @@ def test_shared_ballot_keeps_title_units_and_uses_saved_link_at_publication(monk
 def test_shared_ballot_reads_link_from_discord_embed_without_text_or_attachment(monkeypatch):
     cog, channel, prompt = make_cog(monkeypatch)
     thread = review_thread()
-    thread.name, thread.send = "1.5u MTL@MIN o5.5", AsyncMock(return_value=prompt)
+    thread.name, thread.send = "1.75u MTL@MIN o5.5", AsyncMock(return_value=prompt)
     url = "https://sports.nj.betmgm.com/en/sports?options=123-456-789"
     preview = "https://media.discordapp.net/external/preview/slip.png"
     thread.embeds = [SimpleNamespace(
@@ -1577,7 +1615,7 @@ def test_shared_ballot_reads_link_from_discord_embed_without_text_or_attachment(
     review = cog.store.register.call_args.args[1]
     assert review["source_text"] == ""
     assert review["shared_slip"] is True and review["sportsbook_share_url"] == url
-    assert review["parsed"]["units"] == 1.5
+    assert review["parsed"]["units"] == 1.75
     assert cog.publisher.images.extract_play.call_args.args[1].startswith("Read only this shared ticket.")
     assert url not in cog.publisher.images.extract_play.call_args.args[1]
     cog.publisher.staff_alert.assert_not_awaited()
@@ -1943,7 +1981,7 @@ def test_submission_notice_explains_acknowledgement_and_seeds_handshake(monkeypa
         assert "The bot creates a thread there for each approved pick" in text
         assert "Confirm play details" in text and "Open form" in text
         assert "SHARE SLIPS HERE" in text
-        assert "1.5u Lakers ML" in text and "title stake" in text
+        assert "1.75u Lakers ML" in text and "title stake" in text
         assert "the body may be blank" in text
         assert "first 3 official picks per Eastern day (4 for" in text
         assert "Each extra pick needs one other active capper's approval." in text

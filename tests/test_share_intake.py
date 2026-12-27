@@ -39,8 +39,10 @@ def test_shared_content_rejects_unusable_or_multiple_shares(message):
         module.shared_content(message)
 
 
-@pytest.mark.parametrize("kind", ["official", "free"])
-def test_submit_routes_once_and_keeps_author(monkeypatch, kind):
+@pytest.mark.parametrize(("units", "kind"), [
+    ("0.5", "free"), ("1.5", "free"), ("1.75", "official"), ("3", "official"),
+])
+def test_submit_routes_once_and_keeps_author(monkeypatch, units, kind):
     monkeypatch.setattr(module, "GUILD_ID", 123)
     monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 300)
     entry = {
@@ -83,17 +85,20 @@ def test_submit_routes_once_and_keeps_author(monkeypatch, kind):
     )
 
     async def check():
-        await cog.submit(interaction, 500, kind, "1.5")
+        await cog.submit(interaction, 500, units)
         with pytest.raises(ValueError, match="already been processed"):
-            await cog.submit(interaction, 500, kind, "1.5")
+            await cog.submit(interaction, 500, units)
 
     asyncio.run(check())
     assert entry["state"] == "created" and entry["kind"] == kind
     forum.create_thread.assert_awaited_once()
-    assert forum.create_thread.await_args.kwargs["name"] == "1.5u Shared slip"
+    assert forum.create_thread.await_args.kwargs["name"] == f"{units}u Shared slip"
     assert forum.create_thread.await_args.kwargs["content"] == URL
     cog.dispatch.assert_awaited_once_with("500", 700, kind, author)
     assert reviews.has_submission_acknowledgement.await_count == (1 if kind == "official" else 0)
+    assert reviews.channel.await_count == (1 if kind == "official" else 0)
+    if kind == "free":
+        assert resolve.await_args_list[1].args[0] == 300
     prompt.edit.assert_awaited_once()
     if kind == "official":
         assert prompt.edit.await_args.kwargs["view"].children[0].label == "Confirm play details"
@@ -177,7 +182,7 @@ def test_shared_stake_accepts_trailing_u(monkeypatch):
         followup=SimpleNamespace(send=AsyncMock()),
     )
 
-    asyncio.run(cog.submit(interaction, 500, "official", "1.5u"))
+    asyncio.run(cog.submit(interaction, 500, "1.5u"))
 
     assert forum.create_thread.await_args.kwargs["name"] == "1.5u Shared slip"
 
@@ -193,10 +198,92 @@ def test_submit_refuses_other_user_and_invalid_stake(monkeypatch):
     )
     interaction = SimpleNamespace(guild_id=123, channel_id=100, user=SimpleNamespace(id=43))
     with pytest.raises(ValueError):
-        asyncio.run(cog.submit(interaction, 500, "official", "1.5"))
-    with pytest.raises(ValueError):
-        asyncio.run(cog.submit(interaction, 500, "free", "2"))
+        asyncio.run(cog.submit(interaction, 500, "1.75"))
+    for units in ("0.25", "1.51", "1.6", "3.25", "nan", "garbage"):
+        with pytest.raises(ValueError, match="0.25u increments"):
+            asyncio.run(cog.submit(interaction, 500, units))
     cog.resolve_channel.assert_not_awaited()
+
+
+@pytest.mark.parametrize("action", ["stake", "official", "free"])
+def test_new_and_existing_prompts_open_the_same_stake_modal(monkeypatch, action):
+    monkeypatch.setattr(module, "GUILD_ID", 123)
+    cog = module.ShareIntake(
+        Mock(), resolve_channel=AsyncMock(), staff_alert=AsyncMock(), get_testing=lambda: False,
+        is_tracked_operator=lambda _: True,
+    )
+    cog.thread_id = 100
+    interaction = SimpleNamespace(
+        guild_id=123, channel_id=100, user=SimpleNamespace(bot=False),
+        message=SimpleNamespace(id=600), data={"custom_id": f"pm:share:500:{action}"},
+        response=SimpleNamespace(send_modal=AsyncMock()),
+    )
+    asyncio.run(cog.on_interaction(interaction))
+    assert isinstance(interaction.response.send_modal.await_args.args[0], module.SharedStakeModal)
+
+
+@pytest.mark.parametrize("send_error", [None, RuntimeError("uncertain"), ValueError("invalid after send")])
+@pytest.mark.parametrize("image", [False, True])
+def test_direct_ballot_routing_claims_once_and_preserves_original(monkeypatch, send_error, image):
+    monkeypatch.setattr(module, "GUILD_ID", 123)
+    monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 300)
+    state = {}
+
+    def claim_once(table, values, key):
+        if state:
+            return False
+        state.update(values)
+        return True
+
+    def update(_, values, expected):
+        assert all(state.get(key) == value for key, value in expected.items())
+        state.update(values)
+        return True
+
+    monkeypatch.setattr(module, "claim", claim_once)
+    monkeypatch.setattr(module, "update_entry", update)
+    forum = Mock(spec=discord.ForumChannel)
+    forum.guild = SimpleNamespace(id=123)
+    thread = SimpleNamespace(id=700, jump_url="https://discord.com/channels/123/700")
+    forum.create_thread = AsyncMock(
+        side_effect=send_error,
+        return_value=SimpleNamespace(thread=thread),
+    )
+    cog = module.ShareIntake(
+        Mock(), resolve_channel=AsyncMock(return_value=forum), staff_alert=AsyncMock(),
+        get_testing=lambda: False, is_tracked_operator=lambda _: True,
+    )
+    cog.dispatch = AsyncMock()
+    message = source()
+    file = Mock()
+    if image:
+        message.content = ""
+        message.attachments = [SimpleNamespace(
+            content_type="image/png", size=100, to_file=AsyncMock(return_value=file),
+        )]
+    message.channel = SimpleNamespace(id=500, send=AsyncMock())
+    author = SimpleNamespace(id=42)
+
+    async def check():
+        if send_error:
+            with pytest.raises(RuntimeError, match="staff must verify"):
+                await cog.route_ballot_free_play(message, author, 1.5)
+        else:
+            await cog.route_ballot_free_play(message, author, 1.5)
+        await cog.route_ballot_free_play(message, author, 1.5)
+
+    asyncio.run(check())
+    assert state["source_kind"] == "ballot"
+    assert state["state"] == ("sending" if send_error else "created")
+    forum.create_thread.assert_awaited_once()
+    if image:
+        assert forum.create_thread.await_args.kwargs["files"] == [file]
+        assert file.close.call_count == 2
+    if not send_error:
+        cog.dispatch.assert_awaited_once_with("500", 700, "free", author)
+        message.channel.send.assert_awaited_once()
+    else:
+        cog.dispatch.assert_not_awaited()
 
 
 def test_free_dispatch_retries_unreadable_starter(monkeypatch):

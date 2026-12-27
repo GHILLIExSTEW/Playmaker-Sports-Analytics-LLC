@@ -7,7 +7,7 @@ from typing import Any
 
 
 MAX_CAPPER_UNITS = 3
-MIN_OFFICIAL_UNITS = Decimal("1.5")
+MIN_OFFICIAL_UNITS = Decimal("1.75")
 UNIT_INCREMENT = Decimal("0.25")
 MIN_FREE_PLAY_UNITS = Decimal("0.5")
 MAX_FREE_PLAY_UNITS = Decimal("1.5")
@@ -90,9 +90,9 @@ class PlayService:
         try:
             value = Decimal(str(units))
         except (InvalidOperation, TypeError, ValueError):
-            return "Official stake must be between 1.5u and 3u in 0.25u increments."
+            return "Official stake must be between 1.75u and 3u in 0.25u increments."
         if not value.is_finite() or not MIN_OFFICIAL_UNITS <= value <= Decimal(MAX_CAPPER_UNITS):
-            return "Official stake must be between 1.5u and 3u in 0.25u increments."
+            return "Official stake must be between 1.75u and 3u in 0.25u increments."
         if value % UNIT_INCREMENT:
             return "Official stake must use 0.25u increments."
         return None

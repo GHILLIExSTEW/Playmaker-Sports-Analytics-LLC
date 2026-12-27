@@ -79,12 +79,12 @@ def test_official_odds_follow_leg_specific_combined_caps(odds, error):
         assert error in result
 
 
-@pytest.mark.parametrize("units", ["1.5", "1.75", "2.75", "3"])
-def test_official_stakes_allow_quarter_units_between_one_and_a_half_and_three(units):
+@pytest.mark.parametrize("units", ["1.75", "2.75", "3"])
+def test_official_stakes_allow_quarter_units_between_one_and_three_quarters_and_three(units):
     assert PlayService.validate_official_units(units) is None
 
 
-@pytest.mark.parametrize("units", ["0.75", "1", "1.25", "1.6", "3.25", "nan", "inf", "unknown"])
+@pytest.mark.parametrize("units", ["0.75", "1", "1.25", "1.5", "1.6", "3.25", "nan", "inf", "unknown"])
 def test_official_stakes_reject_out_of_range_or_non_quarter_units(units):
     assert PlayService.validate_official_units(units) is not None
 

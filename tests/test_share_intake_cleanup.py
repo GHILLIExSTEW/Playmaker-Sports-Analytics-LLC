@@ -18,7 +18,7 @@ def entry(message_id, submitted="2024-01-02T03:00:00Z", state="created", kind="o
           target="100", play_id=None, prompt_id=None):
     return dict(message_id=str(message_id), thread_id="50", submitted_at=submitted,
                 state=state, dispatch_state="done", kind=kind, target_thread_id=target,
-                play_id=play_id, prompt_id=prompt_id)
+                play_id=play_id, prompt_id=prompt_id, source_kind="share")
 
 
 def play(play_id=1, created="2024-01-02T03:00:00Z", status="win", scope="official",
@@ -110,6 +110,15 @@ def setup(monkeypatch, entries, plays):
 
 def run(bot, alert):
     return asyncio.run(cleanup.cleanup_ready_days(bot, alert))
+
+
+def test_cleanup_never_deletes_direct_ballot_sources(monkeypatch):
+    ballot = entry(1, state="cancelled", kind=None, target=None)
+    ballot["source_kind"] = "ballot"
+    _, bot, channel, message, alert = setup(monkeypatch, [ballot], [])
+
+    assert run(bot, alert) == 0
+    message.delete.assert_not_awaited()
 
 
 def test_day_gate_includes_all_official_and_free_plays_and_unconfirmed(monkeypatch):
