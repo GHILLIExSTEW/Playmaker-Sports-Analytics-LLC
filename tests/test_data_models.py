@@ -468,3 +468,79 @@ def test_league_model_date_suggestions_cover_two_weeks_and_filter():
         tomorrow = await ui.DataModels.league_model_day(cog, interaction(), "tomorrow")
         assert len(tomorrow) == 1
     asyncio.run(run())
+
+
+# ----- /injuries -----
+
+def injury_run():
+    from src.services.model_engine import Injury
+    start = NOW + timedelta(days=2)
+
+    def game(game_id, home_id, away_id, when, status="NS"):
+        return models.ModelGame(game_id, when, home_id, f"Team {home_id}", None, away_id, f"Team {away_id}", None,
+                                status, NOW)
+    games = [game("1", "A", "B", start), game("2", "A", "C", start + timedelta(days=5)),
+             game("3", "D", "E", start), game("4", "F", "G", NOW - timedelta(days=1), "FT"),
+             game("5", "H", "I", NOW + timedelta(days=12)), game("6", "A", "Z", NOW - timedelta(hours=1), "Q2")]
+    starter = Injury("A", "Q. Back", "QB", "Out", "")
+    backup = Injury("A", "Emergency QB", "QB", "Out (non-starter)", "")
+    corner = Injury("E", "C. Back", "CB", "Doubtful", "")
+    projections = {
+        "1": sample_projection(injuries=(starter, backup), injury_points=(3.0, 0.0)),
+        "2": sample_projection(injuries=(starter,), injury_points=(3.0, 0.0)),
+        "3": sample_projection(injuries=(corner,), injury_points=(0.0, 0.3)),
+        "4": sample_projection(injuries=(Injury("F", "Old", "QB", "Out", ""),), injury_points=(3.0, 0.0)),
+        "5": sample_projection(injuries=(Injury("H", "Far", "QB", "Out", ""),), injury_points=(3.0, 0.0)),
+        "6": sample_projection(injuries=(starter,), injury_points=(3.0, 0.0)),
+    }
+    return ModelRun("nfl", games, projections, None, None, NOW)
+
+
+def test_injury_embed_lists_each_teams_next_game_most_points_first():
+    embed = ui.injury_embed("nfl", injury_run())
+    lines = embed.description.splitlines()
+    assert embed.title == "NFL injuries in the model"
+    assert lines[0].startswith("**Team A** −3.0 · vs Team B <t:")
+    assert lines[0].endswith("Q. Back QB (Out)")
+    assert "Emergency QB" not in embed.description
+    assert lines[1].startswith("**Team E** −0.3 · @ Team D") and lines[1].endswith("C. Back CB (Doubtful)")
+    assert not any(team in embed.description for team in ("Team F", "Team H", "Team Z"))
+    assert lines[-1] == ("3 of 5 teams with a game in the next 8 days have no counted injuries. "
+                         "1 listed players are not counted; /research matchup shows them.")
+    assert [field.name for field in embed.fields] == ["How points work", "Projections run"]
+
+
+def test_injury_embed_says_so_when_nothing_is_counted():
+    run = injury_run()
+    run = ModelRun("nfl", run.games[2:3], {"3": sample_projection()}, None, None, NOW)
+    assert ui.injury_embed("nfl", run).description.startswith("No starters are listed Out or Doubtful")
+
+
+def test_injuries_command_posts_table_in_laboratory(configured):
+    async def run():
+        projections = Mock()
+        projections.project.return_value = injury_run()
+        request = interaction()
+        await ui.DataModels.injuries.callback(ui.DataModels(Mock(), projections), request)
+        projections.project.assert_called_once_with("nfl")
+        embed = request.channel.send.call_args.kwargs["embed"]
+        assert embed.title == "NFL injuries in the model"
+        assert request.channel.send.call_args.kwargs["allowed_mentions"].everyone is False
+        assert request.followup.send.call_args.kwargs["ephemeral"] is True
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure", ["role", "channel", "engine"])
+def test_injuries_command_failures_post_nothing_publicly(configured, failure):
+    async def run():
+        projections = Mock()
+        projections.project.side_effect = RuntimeError("offline") if failure == "engine" else None
+        request = interaction(role=999 if failure == "role" else 30, channel_id=99 if failure == "channel" else 20)
+        await ui.DataModels.injuries.callback(ui.DataModels(Mock(), projections), request)
+        request.channel.send.assert_not_awaited()
+        if failure == "engine":
+            assert request.followup.send.call_args.kwargs["ephemeral"] is True
+        else:
+            projections.project.assert_not_called()
+            assert request.response.send_message.call_args.kwargs["ephemeral"] is True
+    asyncio.run(run())

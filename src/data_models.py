@@ -14,7 +14,7 @@ from src.services.data_model_service import COMPETITIONS, DataModelService, Mode
 from src.services.api_sports_multi_service import TRACKER_TIMEZONE
 from src.services.model_card_image_service import render_model_card
 from src.services import model_presentation as text
-from src.services.model_engine import ModelProjection
+from src.services.model_engine import FINAL_STATUSES, SKIPPED_STATUSES, ModelProjection
 from src.services.model_projection_service import ModelProjectionService, ModelRun, model_projection_service
 from src.services.website_capper_service import WEBSITE_OWNER_ROLE_ID
 
@@ -47,6 +47,61 @@ async def component_error(interaction: discord.Interaction, error: Exception) ->
         await interaction.followup.send(message, ephemeral=True)
     else:
         await interaction.response.send_message(message, ephemeral=True)
+
+
+INJURY_WINDOW = timedelta(days=8)  # the engine applies injuries to games starting within eight days
+INJURY_PLAYERS_SHOWN = 4
+INJURY_METHOD = ("Starters listed Out lose their full position value and Doubtful 75% (QB 3.0, WR 0.5, CB/TE/OT/DE 0.4, "
+                 "most others 0.3), capped at 7 points a team. Backups and players whose role is unclear are listed "
+                 "but not counted. Sources: ESPN reports read by the local LLM, plus API-Sports; refreshed every 6 hours.")
+
+
+def injury_embed(competition: str, run: ModelRun) -> discord.Embed:
+    """One line per team: injury points the model applies to its next game not yet started, most points first."""
+    now = run.generated_at
+    upcoming = sorted(
+        (game for game in run.games if game.id in run.projections
+         and game.status.upper() not in FINAL_STATUSES | SKIPPED_STATUSES
+         and now < game.start <= now + INJURY_WINDOW),
+        key=lambda game: game.start)
+    teams: dict[str, tuple[float, str, str]] = {}
+    not_counted = 0
+    for game in upcoming:
+        projection = run.projections[game.id]
+        for team_id, team, opponent, points in (
+                (game.home_id, game.home, f"vs {game.away}", projection.injury_points[0]),
+                (game.away_id, game.away, f"@ {game.home}", projection.injury_points[1])):
+            if team_id is None or str(team_id) in teams:
+                continue
+            listed = [item for item in projection.injuries if item.team_id == str(team_id)]
+            counted = [item for item in listed if item.points > 0]
+            not_counted += len(listed) - len(counted)
+            names = ", ".join(f"{item.player} {item.position or '?'} ({item.status})"
+                              for item in counted[:INJURY_PLAYERS_SHOWN])
+            more = f" +{len(counted) - INJURY_PLAYERS_SHOWN} more" if len(counted) > INJURY_PLAYERS_SHOWN else ""
+            line = (f"**{safe(team)}** −{points:.1f} · {safe(opponent)} <t:{int(game.start.timestamp())}:d>"
+                    f" · {safe(names + more, 400)}")
+            teams[str(team_id)] = (points, team, line)
+    hit = sorted((value for value in teams.values() if value[0] > 0), key=lambda value: (-value[0], value[1]))
+    lines, shown = [], 0
+    for _, _, line in hit:
+        if sum(len(item) + 1 for item in lines) + len(line) > 3800:
+            break
+        lines.append(line)
+        shown += 1
+    if shown < len(hit):
+        lines.append(f"+{len(hit) - shown} more teams")
+    clean = len(teams) - len(hit)
+    lines.append("")
+    lines.append(f"{clean} of {len(teams)} teams with a game in the next 8 days have no counted injuries. "
+                 f"{not_counted} listed players are not counted; /research matchup shows them.")
+    if not hit:
+        lines.insert(0, "No starters are listed Out or Doubtful for upcoming games.")
+    embed = discord.Embed(title=f"{COMPETITIONS[competition][0]} injuries in the model", color=0x9146BF,
+                          description="\n".join(lines))
+    embed.add_field(name="How points work", value=INJURY_METHOD, inline=False)
+    embed.add_field(name="Projections run", value=f"<t:{int(now.timestamp())}:R>", inline=False)
+    return embed
 
 
 def model_embed(competition: str, game: ModelGame, projection: ModelProjection | None, backtest: dict | None,
@@ -306,6 +361,25 @@ class DataModels(commands.Cog):
         except Exception:
             logger.exception("league_model_failed league=%s day=%s user=%s", league.value, selected, interaction.user.id)
             await interaction.followup.send("League models could not be posted. Check Laboratory before retrying.", ephemeral=True)
+
+    @app_commands.command(name="injuries", description="Laboratory: injury points the NFL model applies to each team's next game")
+    @app_commands.guild_only()
+    async def injuries(self, interaction: discord.Interaction):
+        error = access_error(interaction)
+        if error:
+            await interaction.response.send_message(error, ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            run = await asyncio.to_thread(self.projections.project, "nfl")
+            embed = injury_embed("nfl", run)
+            if interaction.channel is None:
+                raise RuntimeError("Laboratory channel is unavailable.")
+            await interaction.channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+            await interaction.followup.send("Posted the NFL injury table.", ephemeral=True)
+        except Exception:
+            logger.exception("injury_table_failed user=%s", interaction.user.id)
+            await interaction.followup.send("The injury table could not be built. Try again shortly.", ephemeral=True)
 
     @league_model.autocomplete("day")
     async def league_model_day(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
