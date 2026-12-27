@@ -2,18 +2,20 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import date, datetime, timedelta, timezone
 
 import requests
 
-from src.config import OPEN_METEO_API_KEY
+from src.config import INJURY_WATCH_URL, OPEN_METEO_API_KEY
 from src.datetime_utils import parse_iso_datetime
 from src.services.api_sports_multi_service import (
     ApiSportsMultiService, DATE_PRODUCTS, TRACKER_TIMEZONE, model_history_seasons,
 )
 from src.services.api_sports_service import nfl_season_for_date
 from src.services.model_engine import (
-    FINAL_STATUSES, SKIPPED_STATUSES, Context, Efficiency, Injury, Market, Weather, consensus_market,
+    FINAL_STATUSES, INJURY_STATUS_WEIGHT, SKIPPED_STATUSES, Context, Efficiency, Injury, Market, Weather,
+    consensus_market,
 )
 from src.services.supabase_service import supabase_service
 from src.services.team_locations import VENUES, Venue
@@ -43,6 +45,48 @@ def _float(value: object) -> float | None:
     return result if result == result else None
 
 
+NAME_SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
+WATCH_UPGRADABLE = {"probable", "questionable", "day-to-day", "doubtful"}
+
+
+def name_key(name: str | None) -> str:
+    """Player/team name for matching across providers: 'A.J. Brown Jr.' == 'AJ Brown'."""
+    words = re.sub(r"[^a-z0-9 ]", "", (name or "").lower().replace("-", " ")).split()
+    return " ".join(word for word in words if word not in NAME_SUFFIXES)
+
+
+def watch_status(report: dict) -> tuple[str, str] | None:
+    """(engine status, explanation) for one injury-watch report; None when the player is listed as active.
+
+    The official ESPN listing is kept, except that a Probable/Questionable/Day-To-Day/Doubtful listing is
+    raised to Out or Doubtful when the local LLM's reading of the newest notes says so (e.g. "ruled out").
+    It is never lowered. The engine's injury points are by position, not by depth chart, so an Out or
+    Doubtful player only keeps a weighted status when the LLM read the notes as describing a starter;
+    game-day inactives such as emergency third quarterbacks otherwise cost a team three points."""
+    official = str(report.get("status") or "").strip()
+    if not official or official.lower() == "active":
+        return None
+    llm = report.get("llm") or {}
+    status, note = official, ""
+    if official.lower() in WATCH_UPGRADABLE:
+        if llm.get("availability") == "out":
+            status = "Out"
+        elif llm.get("availability") == "doubtful" and official.lower() != "doubtful":
+            status = "Doubtful"
+        if status != official:
+            note = f"Listed {official}; latest notes say {status}."
+    if INJURY_STATUS_WEIGHT.get(status.lower()) and llm.get("role") != "starter":
+        status = f"{status} (non-starter)" if llm.get("role") in {"backup", "rotation"} else f"{status} (role unclear)"
+        note = f"{note} Not counted in the projection: the notes do not show a starter.".strip()
+    return status, note
+
+
+def watch_description(report: dict, note: str) -> str:
+    llm = report.get("llm") or {}
+    text = llm.get("summary") or (f"{llm['injury']}." if llm.get("injury") else "")
+    return f"{text} ({note})".strip() if note else text
+
+
 def weather_window(hourly: dict, start: datetime) -> Weather | None:
     """Mean temperature/wind and summed precipitation across the first three game hours."""
     times = hourly.get("time") or []
@@ -62,12 +106,14 @@ def weather_window(hourly: dict, start: datetime) -> Weather | None:
 
 
 class ModelInputsService:
-    def __init__(self, multi=None, client=None, get=None, clock=None, weather_key: str | None = None):
+    def __init__(self, multi=None, client=None, get=None, clock=None, weather_key: str | None = None,
+                 injury_watch_url: str | None = None):
         self.multi = multi or ApiSportsMultiService()
         self.client = client
         self.get = get or requests.get
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.weather_key = OPEN_METEO_API_KEY if weather_key is None else weather_key
+        self.injury_watch_url = ((INJURY_WATCH_URL if injury_watch_url is None else injury_watch_url) or "").rstrip("/")
 
     def _db(self):
         return self.client or supabase_service._ensure_client()
@@ -196,13 +242,40 @@ class ModelInputsService:
         } for game_id, market in fetched.items()], "competition,game_id")
         return len(fetched)
 
+    def watch_injuries(self, league: str, games: list) -> dict[str, list[dict]]:
+        """Current injury-watch reports by API-Sports team id (teams matched by name); {} when off or unreachable."""
+        if not self.injury_watch_url:
+            return {}
+        try:
+            response = self.get(f"{self.injury_watch_url}/injuries", params={"league": league}, timeout=20)
+            response.raise_for_status()
+            reports = response.json()["injuries"]
+            if not isinstance(reports, list):
+                raise ValueError("injuries is not a list")
+        except Exception as error:  # noqa: BLE001 - the watch is an optional extra source
+            logger.warning("injury_watch_unavailable league=%s error=%s", league, error)
+            return {}
+        teams = {name_key(name): str(team_id) for game in games
+                 for team_id, name in ((game.home_id, game.home), (game.away_id, game.away)) if team_id}
+        result: dict[str, list[dict]] = {}
+        for report in reports:
+            team_id = teams.get(name_key(report.get("team"))) if isinstance(report, dict) else None
+            if team_id and report.get("player"):
+                result.setdefault(team_id, []).append(report)
+        return result
+
     def refresh_injuries(self, games: list) -> int:
-        """NFL injury reports plus roster positions for teams playing within eight days."""
+        """NFL injury reports plus roster positions for teams playing within eight days.
+
+        API-Sports reports are the base. When the injury-watch service is set, its ESPN reports are laid over them:
+        a player it lists gets its status (Out, Doubtful, Questionable, ...) and the LLM's one-line summary, and
+        players API-Sports does not list are added."""
         now = self.clock()
         teams = sorted({team for game in games if _pending(game) and now <= game.start <= now + timedelta(days=INJURY_DAYS)
                         for team in (game.home_id, game.away_id) if team})
         if not teams:
             return 0
+        watch = self.watch_injuries("nfl", games)
         season = nfl_season_for_date(now.astimezone(TRACKER_TIMEZONE).date())
         rosters = {}
         for row in self._select("sport_model_players", "team_id,fetched_at", competition="nfl", team_id=teams):
@@ -230,11 +303,34 @@ class ModelInputsService:
                     "reported_on": str(report.get("date"))[:10] if report.get("date") else None,
                     "fetched_at": now.isoformat(),
                 }
+            if watch.get(team):
+                self._overlay_watch(team, watch[team], rows, now)
             supabase_service._execute(lambda: self._db().table("sport_model_injuries").delete()
                                       .eq("competition", "nfl").eq("team_id", team).execute())
             self._upsert("sport_model_injuries", list(rows.values()), "competition,team_id,player_id")
             count += len(rows)
         return count
+
+    def _overlay_watch(self, team: str, reports: list[dict], rows: dict[str, dict], now: datetime) -> None:
+        """Merge one team's injury-watch reports into its API-Sports rows (keyed by player id), in place."""
+        roster = {name_key(row.get("player_name")): str(row["player_id"]) for row in
+                  self._select("sport_model_players", "player_id,player_name", competition="nfl", team_id=team)}
+        listed = {name_key(row.get("player_name")): player_id for player_id, row in rows.items()}
+        for report in reports:
+            judged = watch_status(report)
+            if judged is None:
+                continue
+            status, note = judged
+            key = name_key(report.get("player"))
+            player_id = roster.get(key) or listed.get(key) or f"espn:{report.get('athlete_id')}"
+            reported = str(report.get("reported_at") or "")[:10] or None
+            rows[player_id] = {
+                "competition": "nfl", "team_id": team, "player_id": player_id,
+                "player_name": (rows.get(player_id) or {}).get("player_name") or report.get("player"),
+                "status": status,
+                "description": watch_description(report, note) or (rows.get(player_id) or {}).get("description"),
+                "reported_on": reported, "fetched_at": now.isoformat(),
+            }
 
     def refresh_weather(self, competition: str, games: list) -> int:
         """Open-Meteo weather for open-air venues: recent analysis for past games, forecasts upcoming."""

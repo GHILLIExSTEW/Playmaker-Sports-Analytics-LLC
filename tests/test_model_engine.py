@@ -316,6 +316,102 @@ def test_refresh_injuries_refreshes_stale_rosters_and_replaces_reports():
                      "description": "Knee", "reported_on": "2026-10-12", "fetched_at": NOW.isoformat()}]
 
 
+def watch_report(player, status, availability=None, team="Team A", athlete="900", summary="Summary.", role="starter"):
+    return {"league": "nfl", "team": team, "player": player, "athlete_id": athlete, "status": status,
+            "reported_at": "2026-10-13T20:00Z",
+            "llm": {"availability": availability, "summary": summary, "injury": "knee", "role": role}
+            if availability else None}
+
+
+def test_watch_status_keeps_official_listing_and_only_raises_it():
+    from src.services.model_inputs_service import watch_status
+    assert watch_status(watch_report("A", "Active", "out")) is None
+    assert watch_status(watch_report("A", "Questionable", "out")) == ("Out", "Listed Questionable; latest notes say Out.")
+    assert watch_status(watch_report("A", "Day-To-Day", "doubtful")) == (
+        "Doubtful", "Listed Day-To-Day; latest notes say Doubtful.")
+    assert watch_status(watch_report("A", "Questionable", "playing")) == ("Questionable", "")
+    assert watch_status(watch_report("A", "Out", "playing")) == ("Out", "")
+    assert watch_status(watch_report("A", "Doubtful", "doubtful")) == ("Doubtful", "")
+    assert watch_status(watch_report("A", "Injured Reserve", "out", role="backup")) == ("Injured Reserve", "")
+    assert watch_status(watch_report("A", "Questionable")) == ("Questionable", "")
+
+
+def test_watch_status_only_weights_starters():
+    from src.services.model_inputs_service import watch_status
+    skipped = "Not counted in the projection: the notes do not show a starter."
+    assert watch_status(watch_report("A", "Out", "out", role="backup")) == ("Out (non-starter)", skipped)
+    assert watch_status(watch_report("A", "Doubtful", "doubtful", role="rotation")) == ("Doubtful (non-starter)", skipped)
+    assert watch_status(watch_report("A", "Questionable", "out", role="unknown")) == (
+        "Out (role unclear)", "Listed Questionable; latest notes say Out. " + skipped)
+    assert watch_status(watch_report("A", "Out")) == ("Out (role unclear)", skipped)
+    assert Injury("1", "A", "QB", "Out (non-starter)", "").points == 0
+
+
+def test_refresh_injuries_overlays_injury_watch_reports():
+    multi = Mock()
+    multi._request.side_effect = lambda base, endpoint, params: {
+        "players": [],
+        "injuries": [{"player": {"id": 7, "name": "Q. Back Jr."}, "status": "Ankle", "description": "Inactive",
+                      "date": "2026-10-12"}] if params["team"] == "1" else [],
+    }[endpoint]
+    response = Mock()
+    response.json.return_value = {"injuries": [
+        watch_report("Q. Back", "Questionable", "out", summary="Ruled out with a knee sprain."),
+        watch_report("R. Runner", "Doubtful", "doubtful", athlete="901"),
+        watch_report("Healthy Guy", "Active", "playing", athlete="902"),
+        watch_report("Emergency QB", "Out", "out", athlete="905", role="backup"),
+        watch_report("W. Receiver", "Out", "out", team="Team B", athlete="903"),
+        watch_report("Elsewhere", "Out", "out", team="Team Z", athlete="904"),
+    ]}
+    get = Mock(return_value=response)
+    fresh = (NOW - timedelta(days=1)).isoformat()
+    service, client = inputs({"sport_model_players": [
+        {"team_id": "1", "player_id": "8", "player_name": "R. Runner", "fetched_at": fresh},
+        {"team_id": "2", "player_id": "20", "player_name": "Someone", "fetched_at": fresh}]}, multi=multi, get=get)
+    service.injury_watch_url = "http://watch:8088/"
+    game = ModelGame("1", NOW + timedelta(days=3), "1", "Team A", None, "2", "Team B", None, "NS", NOW)
+    assert service.refresh_injuries([game]) == 4
+    assert get.call_args.kwargs["params"] == {"league": "nfl"}
+    upserts = client.ops("sport_model_injuries", "upsert")
+    team_a = {row["player_id"]: row for row in upserts[0][1][0]}
+    assert set(team_a) == {"7", "8", "espn:905"}
+    assert team_a["7"]["player_name"] == "Q. Back Jr."
+    assert team_a["7"]["status"] == "Out"
+    assert team_a["7"]["description"] == "Ruled out with a knee sprain. (Listed Questionable; latest notes say Out.)"
+    assert team_a["7"]["reported_on"] == "2026-10-13"
+    assert team_a["8"]["status"] == "Doubtful"
+    assert team_a["8"]["description"] == "Summary."
+    assert team_a["espn:905"]["status"] == "Out (non-starter)"
+    assert [(row["player_id"], row["status"]) for row in upserts[1][1][0]] == [("espn:903", "Out")]
+
+
+def test_refresh_injuries_falls_back_to_api_sports_when_watch_is_down():
+    multi = Mock()
+    multi._request.side_effect = lambda base, endpoint, params: {
+        "players": [], "injuries": [{"player": {"id": 7, "name": "Q. Back"}, "status": "Out", "date": "2026-10-12"}],
+    }[endpoint]
+    get = Mock(side_effect=requests_error())
+    service, client = inputs({"sport_model_players": [
+        {"team_id": team, "fetched_at": NOW.isoformat()} for team in ("1", "2")]}, multi=multi, get=get)
+    service.injury_watch_url = "http://watch:8088"
+    game = ModelGame("1", NOW + timedelta(days=3), "1", "Team A", None, "2", "Team B", None, "NS", NOW)
+    assert service.refresh_injuries([game]) == 2
+    assert {row["status"] for upsert in client.ops("sport_model_injuries", "upsert") for row in upsert[1][0]} == {"Out"}
+
+
+def requests_error():
+    import requests
+    return requests.ConnectionError("refused")
+
+
+def test_injury_watch_is_off_without_a_url():
+    get = Mock()
+    service, _ = inputs(get=get)
+    service.injury_watch_url = ""
+    assert service.watch_injuries("nfl", []) == {}
+    get.assert_not_called()
+
+
 def test_refresh_weather_marks_observed_and_forecast_rows():
     outdoor = next(name for name, venue in VENUES["nfl"].items() if venue.outdoor)
     dome = next(name for name, venue in VENUES["nfl"].items() if not venue.outdoor)
