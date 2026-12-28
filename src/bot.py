@@ -100,7 +100,7 @@ class OfficialBot(commands.Bot):
     async def setup_hook(self) -> None:
         await self.add_cog(ErrorAlerts(self, resolve_channel))
         await self.add_cog(ResearchWorkspace(self, staff_alert=send_staff_alert))
-        await self.add_cog(ResearchChat(self, staff_alert=send_staff_alert))
+        await self.add_cog(ResearchChat(self, staff_alert=send_staff_alert, roster=tracked_operator_ids))
         await self.add_cog(MemberStats())
         await self.add_cog(DataModels())
         await self.add_cog(MemberOnboarding())

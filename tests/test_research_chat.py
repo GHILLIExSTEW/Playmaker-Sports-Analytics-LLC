@@ -8,8 +8,11 @@ import httpx
 
 import src.research_chat as module
 
-CHANNEL = 1587131718815719454
+FORUM = 1587139009631752405
+THREAD = 7001
 BOT_ID = 999
+CAPPER = 42
+OWNER_ROLE = module.WEBSITE_OWNER_ROLE_ID
 
 
 def desk_result(**overrides):
@@ -35,19 +38,20 @@ async def typing():
     yield
 
 
-def message(content="Is Drake Maye playing this week?", *, channel_id=CHANNEL, parent_id=None, author_id=42,
-            bot=False, reference=None):
-    channel = SimpleNamespace(id=channel_id, parent_id=parent_id, typing=typing, fetch_message=AsyncMock())
+def message(content="Is Drake Maye playing this week?", *, thread_id=THREAD, parent_id=FORUM, author_id=CAPPER,
+            bot=False, reference=None, roles=()):
+    channel = SimpleNamespace(id=thread_id, parent_id=parent_id, owner_id=BOT_ID, typing=typing,
+                              fetch_message=AsyncMock())
     return SimpleNamespace(
         id=500, content=content, guild=SimpleNamespace(id=123), channel=channel, webhook_id=None,
-        author=SimpleNamespace(id=author_id, bot=bot), reference=reference,
-        reply=AsyncMock(), add_reaction=AsyncMock(), remove_reaction=AsyncMock(),
+        author=SimpleNamespace(id=author_id, bot=bot, roles=[SimpleNamespace(id=r) for r in roles]),
+        reference=reference, reply=AsyncMock(), add_reaction=AsyncMock(), remove_reaction=AsyncMock(),
     )
 
 
-def cog(monkeypatch, result=None, error=None):
+def cog(monkeypatch, result=None, error=None, roster=None):
     monkeypatch.setattr(module, "GUILD_ID", 123)
-    monkeypatch.setattr(module, "RESEARCH_CHANNEL_ID", CHANNEL)
+    monkeypatch.setattr(module, "TRACKER_ROLE_ID", 555)
     http = SimpleNamespace(post=AsyncMock())
     if error is not None:
         http.post.side_effect = error
@@ -56,16 +60,20 @@ def cog(monkeypatch, result=None, error=None):
         response.json.return_value = result if result is not None else desk_result()
         response.raise_for_status.return_value = None
         http.post.return_value = response
-    bot = SimpleNamespace(user=SimpleNamespace(id=BOT_ID))
+    bot = SimpleNamespace(user=SimpleNamespace(id=BOT_ID), is_ready=lambda: False)
     alert = AsyncMock()
-    return module.ResearchChat(bot, staff_alert=alert, desk_url="http://desk:8089/", http=http), http, alert
+    chat = module.ResearchChat(bot, staff_alert=alert, roster=roster, desk_url="http://desk:8089/", http=http,
+                               forum_id=FORUM)
+    chat.thread_cappers[THREAD] = CAPPER
+    return chat, http, alert
 
 
-def test_question_in_research_channel_gets_cited_answer(monkeypatch):
+# ---------- questions ----------
+
+def test_capper_question_in_own_thread_gets_cited_answer(monkeypatch):
     chat, http, _ = cog(monkeypatch)
     msg = message()
     asyncio.run(chat.on_message(msg))
-    http.post.assert_awaited_once()
     assert http.post.await_args.args[0] == "http://desk:8089/ask"
     assert http.post.await_args.kwargs["json"] == {"question": "Is Drake Maye playing this week?", "history": []}
     embed = msg.reply.await_args.kwargs["embed"]
@@ -80,15 +88,38 @@ def test_question_in_research_channel_gets_cited_answer(monkeypatch):
     msg.remove_reaction.assert_awaited_once()
 
 
-def test_threads_under_research_channel_are_answered(monkeypatch):
+def test_other_members_are_pointed_to_their_own_thread(monkeypatch):
     chat, http, _ = cog(monkeypatch)
-    asyncio.run(chat.on_message(message(channel_id=777, parent_id=CHANNEL)))
+    msg = message(author_id=43)
+    asyncio.run(chat.on_message(msg))
+    http.post.assert_not_awaited()
+    assert f"<@{CAPPER}>'s research thread" in msg.reply.await_args.kwargs["content"]
+    assert msg.reply.await_args.kwargs["allowed_mentions"].users is False
+
+
+def test_owners_can_ask_in_any_capper_thread(monkeypatch):
+    chat, http, _ = cog(monkeypatch)
+    asyncio.run(chat.on_message(message(author_id=43, roles=[OWNER_ROLE])))
     http.post.assert_awaited_once()
 
 
-def test_other_channels_bots_commands_and_empty_messages_are_ignored(monkeypatch):
+def test_thread_owner_is_read_from_the_opening_post_when_not_cached(monkeypatch):
     chat, http, _ = cog(monkeypatch)
-    for msg in (message(channel_id=1), message(bot=True), message("!help"), message("/injuries"), message("   ")):
+    chat.thread_cappers.clear()
+    msg = message()
+    msg.channel.fetch_message.return_value = SimpleNamespace(content=module.thread_intro(
+        SimpleNamespace(id=CAPPER, display_name="Kaleb")))
+    asyncio.run(chat.on_message(msg))
+    http.post.assert_awaited_once()
+    assert chat.thread_cappers[THREAD] == CAPPER
+
+
+def test_non_capper_threads_other_channels_bots_commands_and_empty_messages_are_ignored(monkeypatch):
+    chat, http, _ = cog(monkeypatch)
+    member_post = message(thread_id=8000)
+    member_post.channel.owner_id = 43  # a post a member made themselves
+    for msg in (message(parent_id=1), message(bot=True), message("!help"), message("/injuries"), message("   "),
+                member_post):
         asyncio.run(chat.on_message(msg))
         msg.reply.assert_not_awaited()
     http.post.assert_not_awaited()
@@ -120,7 +151,7 @@ def test_no_sources_says_so(monkeypatch):
 
 def test_desk_down_replies_and_alerts_staff_once(monkeypatch):
     chat, _, alert = cog(monkeypatch, error=httpx.ConnectTimeout("timed out"))
-    first, second = message(), message(author_id=43)
+    first, second = message(), message(author_id=43, roles=[OWNER_ROLE])
     asyncio.run(chat.on_message(first))
     asyncio.run(chat.on_message(second))
     assert "unavailable" in first.reply.await_args.kwargs["content"]
@@ -189,3 +220,164 @@ def test_long_answers_and_source_lists_fit_discord_limits():
     assert len(embed.description) <= 4096
     assert len(embed.fields[0].value) <= 1024
     assert embed.fields[0].value.startswith("[1] ")
+
+
+# ---------- forum threads ----------
+
+class FakeThread:
+    def __init__(self, thread_id, name, content, *, owner_id=BOT_ID, last_message_id=None, archived=False,
+                 locked=False, pinned=False):
+        self.id, self.name, self.owner_id = thread_id, name, owner_id
+        self.last_message_id = last_message_id
+        self.archived, self.locked = archived, locked
+        self.flags = SimpleNamespace(pinned=pinned)
+        self.starter_message = SimpleNamespace(content=content, edit=AsyncMock(side_effect=self._edit_starter))
+        self.delete = AsyncMock()
+        self.purge = AsyncMock(return_value=[1, 2, 3])
+        self.edit = AsyncMock(side_effect=self._edit)
+
+    async def _edit_starter(self, content, **kwargs):
+        self.starter_message.content = content
+
+    async def _edit(self, **kwargs):
+        for key, value in kwargs.items():
+            if key == "pinned":
+                self.flags.pinned = value
+            elif key != "reason":
+                setattr(self, key, value)
+        return self
+
+
+def member(member_id, name, *, bot=False):
+    return SimpleNamespace(id=member_id, display_name=name, bot=bot)
+
+
+class FakeForum:
+    def __init__(self, threads, archived=(), members=()):
+        self.threads = list(threads)
+        self.archived = list(archived)
+        self.members = {m.id: m for m in members}
+        self.guild = SimpleNamespace(get_member=self.members.get)
+        self.created = []
+        self.next_id = 9000
+
+    async def archived_threads(self, limit=None):
+        for thread in self.archived:
+            yield thread
+
+    async def create_thread(self, *, name, content, **kwargs):
+        self.next_id += 1
+        thread = FakeThread(self.next_id, name, content)
+        self.created.append(thread)
+        self.threads.append(thread)
+        return SimpleNamespace(thread=thread, message=thread.starter_message)
+
+
+def instructions_thread(**kwargs):
+    return FakeThread(1000, module.INSTRUCTIONS_TITLE, module.INSTRUCTIONS, locked=True, pinned=True, **kwargs)
+
+
+def capper_thread(thread_id, capper_id, name, **kwargs):
+    return FakeThread(thread_id, name, module.thread_intro(member(capper_id, name)), **kwargs)
+
+
+def forum_cog(monkeypatch, forum, roster_ids):
+    chat, _, alert = cog(monkeypatch, roster=AsyncMock(return_value=roster_ids))
+    chat.thread_cappers.clear()
+    chat.get_forum = AsyncMock(return_value=forum)
+    return chat, alert
+
+
+def test_reconcile_posts_pinned_locked_instructions_and_a_thread_per_capper(monkeypatch):
+    forum = FakeForum([], members=[member(42, "Kaleb"), member(43, "Rob")])
+    chat, _ = forum_cog(monkeypatch, forum, {42, 43})
+    asyncio.run(chat.reconcile())
+    names = [t.name for t in forum.created]
+    assert names == [module.INSTRUCTIONS_TITLE, "Kaleb", "Rob"]
+    instructions = forum.created[0]
+    assert instructions.flags.pinned and instructions.locked
+    assert "Research thread for <@43>" in forum.created[2].starter_message.content
+    assert chat.thread_cappers == {forum.created[1].id: 42, forum.created[2].id: 43}
+
+
+def test_reconcile_removes_threads_of_former_cappers_and_keeps_current_ones(monkeypatch):
+    kept = capper_thread(2001, 42, "Kaleb")
+    gone = capper_thread(2002, 43, "Rob", archived=True)
+    member_post = FakeThread(2003, "member post", "my own post", owner_id=43)
+    forum = FakeForum([instructions_thread(), kept, member_post], archived=[gone], members=[member(42, "Kaleb")])
+    chat, _ = forum_cog(monkeypatch, forum, {42})
+    asyncio.run(chat.reconcile())
+    gone.delete.assert_awaited_once()
+    kept.delete.assert_not_awaited()
+    member_post.delete.assert_not_awaited()
+    assert forum.created == []
+    assert chat.thread_cappers == {2001: 42}
+
+
+def test_reconcile_renames_thread_when_capper_changes_name(monkeypatch):
+    thread = capper_thread(2001, 42, "Old Name")
+    forum = FakeForum([instructions_thread(), thread], members=[member(42, "New Name")])
+    chat, _ = forum_cog(monkeypatch, forum, {42})
+    asyncio.run(chat.reconcile())
+    assert thread.name == "New Name"
+    assert thread.starter_message.content.startswith("**New Name's research thread**")
+
+
+def test_reconcile_deletes_duplicate_threads_keeping_the_oldest(monkeypatch):
+    first, second = capper_thread(2001, 42, "Kaleb"), capper_thread(2002, 42, "Kaleb")
+    forum = FakeForum([instructions_thread(), second, first], members=[member(42, "Kaleb")])
+    chat, _ = forum_cog(monkeypatch, forum, {42})
+    asyncio.run(chat.reconcile())
+    second.delete.assert_awaited_once()
+    first.delete.assert_not_awaited()
+
+
+def test_reconcile_restores_edited_or_unpinned_instructions(monkeypatch):
+    instructions = FakeThread(1000, module.INSTRUCTIONS_TITLE, "old text\n" + module.INSTRUCTIONS_MARK)
+    forum = FakeForum([instructions], members=[])
+    chat, _ = forum_cog(monkeypatch, forum, set())
+    asyncio.run(chat.reconcile())
+    assert instructions.starter_message.content == module.INSTRUCTIONS
+    assert instructions.flags.pinned and instructions.locked
+    assert forum.created == []
+
+
+def test_reconcile_changes_nothing_when_roster_unreadable_or_empty(monkeypatch):
+    thread = capper_thread(2001, 42, "Kaleb")
+    for roster_ids in (None, set()):
+        forum = FakeForum([instructions_thread(), thread], members=[member(42, "Kaleb")])
+        chat, alert = forum_cog(monkeypatch, forum, roster_ids)
+        asyncio.run(chat.reconcile())
+        thread.delete.assert_not_awaited()
+        assert forum.created == []
+        assert chat.thread_cappers == {2001: 42}
+    alert.assert_awaited_once()  # empty roster alerts staff; unreadable only logs
+
+
+def test_role_change_triggers_a_reconcile(monkeypatch):
+    chat, _, _ = cog(monkeypatch)
+    calls = []
+    chat.schedule_reconcile = lambda: calls.append(1)
+    role = SimpleNamespace(id=555)
+    guild = SimpleNamespace(id=123)
+    before = SimpleNamespace(roles=[], display_name="Kaleb", guild=guild)
+    after = SimpleNamespace(roles=[role], display_name="Kaleb", guild=guild)
+    asyncio.run(chat.on_member_update(before, after))
+    asyncio.run(chat.on_member_update(after, before))
+    asyncio.run(chat.on_member_update(before, before))  # unrelated change
+    assert len(calls) == 2
+
+
+def test_daily_clear_empties_capper_threads_but_keeps_opening_posts(monkeypatch):
+    busy = capper_thread(2001, 42, "Kaleb", last_message_id=2500, archived=True)
+    quiet = capper_thread(2002, 43, "Rob", last_message_id=2002)
+    instructions = instructions_thread(last_message_id=1000)
+    forum = FakeForum([instructions, busy, quiet], members=[])
+    chat, _ = forum_cog(monkeypatch, forum, set())
+    asyncio.run(chat.clear_threads())
+    busy.edit.assert_awaited_once_with(archived=False)
+    busy.purge.assert_awaited_once()
+    check = busy.purge.await_args.kwargs["check"]
+    assert check(SimpleNamespace(id=2500)) and not check(SimpleNamespace(id=2001))
+    quiet.purge.assert_not_awaited()
+    instructions.purge.assert_not_awaited()
