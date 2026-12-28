@@ -43,11 +43,14 @@ INSTRUCTIONS = f"""📌 **How to use the research desk**
 **Ask the research desk anything sports.** Post a question in your thread and the bot searches the web, reads the pages, and answers with links to its sources.
 
 **Your thread:** every capper has a private thread with their name, under this channel. Only you and the Owners can see yours.
-**Examples**
-• Is Drake Maye playing this week?
-• Lakers record against the spread at home this season
-• Who is starting in goal for the Bruins tonight?
-• Summarize https://www.nfl.com/news/... (paste a link and it reads that page)
+**Examples** (any sport or league)
+• NBA: Celtics record against the spread on the road this season
+• NHL: Who is starting in goal for the Oilers tonight?
+• College basketball: Duke injury report for tonight's game
+• Soccer: Arsenal's last five Premier League results and goals scored
+• NFL: Which teams have covered most as underdogs this season?
+• MLB: Biggest free agent signings so far this offseason
+• Any article: paste a link and ask "summarize this"
 **Follow-ups:** reply to the bot's answer, for example "what about on the road?"
 **Timing:** 🔎 means it is working; answers take about 15 to 60 seconds. One question at a time.
 **Accuracy:** answers come from a local AI and can be wrong, so check the linked sources. It gives facts, not picks.
@@ -55,9 +58,9 @@ INSTRUCTIONS = f"""📌 **How to use the research desk**
 
 {INSTRUCTIONS_MARK}"""
 THREAD_OWNER = re.compile(r"Research thread for <@!?(\d+)>")
-NOT_A_QUESTION = ("I answer sports research questions. Try something like \"Is Drake Maye playing this week?\", "
-                  "\"Lakers record against the spread at home this season\", or paste a link and ask me to "
-                  "summarize it.")
+NOT_A_QUESTION = ("I answer sports research questions for any league. Try something like \"Celtics record against "
+                  "the spread on the road this season\", \"Who is starting in goal for the Oilers tonight?\", "
+                  "\"Arsenal's last five Premier League results\", or paste a link and ask me to summarize it.")
 
 
 def thread_intro(member) -> str:
