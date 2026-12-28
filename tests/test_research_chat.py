@@ -332,7 +332,7 @@ class FakeChannel:
 
 
 def instructions_pin():
-    return fake_message(7000, module.INSTRUCTIONS)
+    return fake_message(7000, module.INSTRUCTIONS_PRIVATE)
 
 
 def capper_thread(thread_id, capper_id, name, **kwargs):
@@ -351,7 +351,7 @@ def test_reconcile_pins_instructions_and_makes_a_private_thread_per_capper(monke
     channel = FakeChannel(members=[member(42, "Kaleb"), member(43, "Rob")])
     chat, _ = channel_cog(monkeypatch, channel, {42, 43})
     asyncio.run(chat.reconcile())
-    assert [m.content for m in channel.pinned] == [module.INSTRUCTIONS]
+    assert [m.content for m in channel.pinned] == [module.INSTRUCTIONS_PRIVATE]
     assert [t.name for t in channel.created] == ["Kaleb", "Rob"]
     kaleb, rob = channel.created
     assert kaleb.member_ids == {42} and rob.member_ids == {43}
@@ -364,7 +364,7 @@ def test_reconcile_leaves_existing_instructions_and_restores_edited_text(monkeyp
     channel = FakeChannel(pins=[pin])
     chat, _ = channel_cog(monkeypatch, channel, set())
     asyncio.run(chat.reconcile())
-    assert pin.content == module.INSTRUCTIONS
+    assert pin.content == module.INSTRUCTIONS_PRIVATE
     assert channel.sent == []
 
 
@@ -446,3 +446,103 @@ def test_daily_clear_empties_capper_threads_but_keeps_opening_messages(monkeypat
     check = busy.purge.await_args.kwargs["check"]
     assert check(SimpleNamespace(id=2500)) and not check(SimpleNamespace(id=busy.intro.id))
     quiet.purge.assert_not_awaited()
+
+
+# ---------- forum mode ----------
+
+class FakeForumThread(FakeThread):
+    """A forum post: its opening message has the thread's own ID."""
+
+    def __init__(self, thread_id, name, intro_text, *, owner_id=BOT_ID, locked=False, pinned=False, **kwargs):
+        super().__init__(thread_id, name, None, owner_id=owner_id, kind=discord.ChannelType.public_thread, **kwargs)
+        self.messages = [fake_message(thread_id, intro_text)]
+        self.last_message_id = kwargs.get("last_message_id") or thread_id
+        self.locked = locked
+        self.flags = SimpleNamespace(pinned=pinned)
+
+    async def _edit(self, **kwargs):
+        for key, value in kwargs.items():
+            if key == "pinned":
+                self.flags.pinned = value
+            elif key != "reason":
+                setattr(self, key, value)
+        return self
+
+
+class FakeForum(FakeChannel):
+    async def archived_threads(self, limit=None):
+        for thread in self.archived:
+            yield thread
+
+    async def create_thread(self, *, name, content, **kwargs):
+        assert "type" not in kwargs, "forum posts are created without a thread type"
+        self.next_id += 10
+        thread = FakeForumThread(self.next_id, name, content)
+        self.created.append(thread)
+        self.threads.append(thread)
+        return SimpleNamespace(thread=thread, message=thread.intro)
+
+
+def forum_cog(monkeypatch, forum, roster_ids):
+    chat, alert = channel_cog(monkeypatch, forum, roster_ids)
+    chat.is_forum = lambda channel: isinstance(channel, FakeForum)
+    return chat, alert
+
+
+def forum_post(thread_id, capper_id, name, **kwargs):
+    return FakeForumThread(thread_id, name, module.thread_intro(member(capper_id, name), False), **kwargs)
+
+
+def test_forum_gets_a_pinned_locked_instructions_post_and_a_post_per_capper(monkeypatch):
+    forum = FakeForum(members=[member(42, "Kaleb"), member(43, "Rob")])
+    chat, _ = forum_cog(monkeypatch, forum, {42, 43})
+    asyncio.run(chat.reconcile())
+    assert [t.name for t in forum.created] == [module.INSTRUCTIONS_TITLE, "Kaleb", "Rob"]
+    instructions, kaleb, rob = forum.created
+    assert instructions.flags.pinned and instructions.locked
+    assert instructions.intro.content == module.INSTRUCTIONS_FORUM
+    assert "Only you" not in module.INSTRUCTIONS_FORUM and "Only you" not in rob.intro.content
+    assert "Research thread for <@43>" in rob.intro.content
+    assert chat.thread_cappers == {kaleb.id: 42, rob.id: 43}
+    kaleb.add_user.assert_not_awaited()  # forum posts have no member list to manage
+
+
+def test_forum_removes_former_cappers_and_keeps_instructions_and_member_posts(monkeypatch):
+    instructions = FakeForumThread(1000, module.INSTRUCTIONS_TITLE, module.INSTRUCTIONS_FORUM, locked=True,
+                                   pinned=True)
+    kept, gone = forum_post(2000, 42, "Kaleb"), forum_post(2100, 43, "Rob", archived=True)
+    member_post = FakeForumThread(2200, "my post", "hello", owner_id=43)
+    forum = FakeForum([instructions, kept, member_post], archived=[gone], members=[member(42, "Kaleb")])
+    chat, _ = forum_cog(monkeypatch, forum, {42})
+    asyncio.run(chat.reconcile())
+    gone.delete.assert_awaited_once()
+    for thread in (instructions, kept, member_post):
+        thread.delete.assert_not_awaited()
+    assert forum.created == []
+    assert chat.instructions_id == 1000 and chat.thread_cappers == {2000: 42}
+
+
+def test_forum_restores_edited_or_unpinned_instructions(monkeypatch):
+    instructions = FakeForumThread(1000, module.INSTRUCTIONS_TITLE, "old\n" + module.INSTRUCTIONS_MARK)
+    forum = FakeForum([instructions])
+    chat, _ = forum_cog(monkeypatch, forum, set())
+    asyncio.run(chat.reconcile())
+    assert instructions.intro.content == module.INSTRUCTIONS_FORUM
+    assert instructions.flags.pinned and instructions.locked
+
+
+def test_switching_to_a_forum_rewrites_private_wording_in_existing_posts(monkeypatch):
+    post = FakeForumThread(2000, "Kaleb", module.thread_intro(member(42, "Kaleb")))  # private-thread wording
+    forum = FakeForum([post], members=[member(42, "Kaleb")])
+    chat, _ = forum_cog(monkeypatch, forum, {42})
+    asyncio.run(chat.reconcile())
+    assert post.intro.content == module.thread_intro(member(42, "Kaleb"), False)
+
+
+def test_forum_daily_clear_keeps_each_opening_post(monkeypatch):
+    busy = forum_post(2000, 42, "Kaleb", last_message_id=2500)
+    forum = FakeForum([busy])
+    chat, _ = forum_cog(monkeypatch, forum, set())
+    asyncio.run(chat.clear_threads())
+    check = busy.purge.await_args.kwargs["check"]
+    assert check(SimpleNamespace(id=2500)) and not check(SimpleNamespace(id=2000))

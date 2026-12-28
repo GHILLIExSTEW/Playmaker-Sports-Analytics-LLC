@@ -1,12 +1,15 @@
-"""Research channel: every capper has a private thread where the local research desk answers them.
+"""Research desk threads: every capper has a thread where the local research desk answers them.
 
 - The research desk (CT 116, RESEARCH_DESK_URL) searches the web, reads the pages, and has the local LLM write
   an answer that cites them. Replying to an answer asks a follow-up with that answer as context. Messages that
   are not research questions get a short how-to reply.
-- The text channel (RESEARCH_CHANNEL_ID) holds a pinned instructions message and one private thread per capper
-  (members with TRACKER_ROLE_ID). Only that capper is added to it (plus the bot; Owners and admins see every private
-  thread). Threads are created when the role is added and deleted when it is removed or the capper leaves; a
-  reconcile every 30 minutes repairs anything missed and removes anyone else who was added.
+- RESEARCH_CHANNEL_ID may be a forum or a text channel; the bot works out which:
+  - Forum: a pinned, locked instructions post and one post per capper. Everyone who can open the forum sees
+    every post (Discord has no private forum posts).
+  - Text channel: a pinned instructions message and one private thread per capper. Only that capper is added
+    (plus the bot; Owners and admins see every private thread); anyone else who gets added is removed.
+- Threads are created for members with TRACKER_ROLE_ID when the role is added, deleted when it is removed or the
+  capper leaves, and renamed with the capper. A reconcile every 30 minutes repairs anything missed.
 - Every thread is cleared daily at CLEAR_AT; the thread and its opening message stay.
 
 Thread ownership lives in each thread's first message ("Research thread for <@id>"), so nothing is stored elsewhere.
@@ -38,11 +41,16 @@ EMBED_COLOR = 0x9146BF
 FOOTER = ("Local AI research from {pages} web pages in {seconds}s. It can be wrong: check the sources. "
           "Reply to this message to ask a follow-up.")
 
+INSTRUCTIONS_TITLE = "📌 How to use the research desk"
 INSTRUCTIONS_MARK = "-# Research desk instructions"
-INSTRUCTIONS = f"""📌 **How to use the research desk**
+PRIVATE_THREAD_LINE = ("**Your thread:** every capper has a private thread with their name, under this channel. "
+                       "Only you and the Owners can see yours.")
+FORUM_THREAD_LINE = ("**Your thread:** every capper has a post with their name in this forum. Ask in yours; the bot "
+                     "answers that post's capper.")
+INSTRUCTIONS_TEMPLATE = f"""{INSTRUCTIONS_TITLE.replace("📌 ", "📌 **")}**
 **Ask the research desk anything sports.** Post a question in your thread and the bot searches the web, reads the pages, and answers with links to its sources.
 
-**Your thread:** every capper has a private thread with their name, under this channel. Only you and the Owners can see yours.
+{{thread_line}}
 **Examples** (any sport or league)
 • NBA: Celtics record against the spread on the road this season
 • NHL: Who is starting in goal for the Oilers tonight?
@@ -57,17 +65,20 @@ INSTRUCTIONS = f"""📌 **How to use the research desk**
 **Daily reset:** every thread is cleared at 5 AM Eastern. Your thread stays; the messages do not.
 
 {INSTRUCTIONS_MARK}"""
+INSTRUCTIONS_PRIVATE = INSTRUCTIONS_TEMPLATE.format(thread_line=PRIVATE_THREAD_LINE)
+INSTRUCTIONS_FORUM = INSTRUCTIONS_TEMPLATE.format(thread_line=FORUM_THREAD_LINE)
 THREAD_OWNER = re.compile(r"Research thread for <@!?(\d+)>")
 NOT_A_QUESTION = ("I answer sports research questions for any league. Try something like \"Celtics record against "
                   "the spread on the road this season\", \"Who is starting in goal for the Oilers tonight?\", "
                   "\"Arsenal's last five Premier League results\", or paste a link and ask me to summarize it.")
 
 
-def thread_intro(member) -> str:
+def thread_intro(member, private: bool = True) -> str:
+    seen = "Only you and the Owners can see this thread. " if private else ""
+    where = "pinned in the channel" if private else f"in **{INSTRUCTIONS_TITLE}**"
     return (f"**{member.display_name}'s research thread**\n"
-            f"Only you and the Owners can see this thread. Ask research questions here and the bot answers with "
-            f"sourced links. Reply to an answer for a follow-up. Examples are pinned in the channel. "
-            f"Cleared daily at 5 AM Eastern.\n"
+            f"{seen}Ask research questions here and the bot answers with sourced links. Reply to an answer for a "
+            f"follow-up. Examples are {where}. Cleared daily at 5 AM Eastern.\n"
             f"-# Research thread for <@{member.id}>")
 
 
@@ -195,7 +206,7 @@ class ResearchChat(commands.Cog):
             self.last_alerts[key] = time.monotonic()
             await self.staff_alert(key, text)
 
-    # ---------- private capper threads ----------
+    # ---------- capper threads (forum posts or private threads) ----------
 
     async def get_channel(self):
         if not self.channel_id:
@@ -206,19 +217,30 @@ class ResearchChat(commands.Cog):
                 channel = await self.bot.fetch_channel(self.channel_id)
             except discord.HTTPException:
                 channel = None
-        if not isinstance(channel, discord.TextChannel):
+        if not isinstance(channel, (discord.ForumChannel, discord.TextChannel)):
             logger.warning("research_channel_unavailable channel=%s", self.channel_id)
             await self.alert_staff("research_channel", f"The research channel {self.channel_id} is missing or not a "
-                                                       "text channel. Set RESEARCH_CHANNEL_ID to its ID.")
+                                                       "forum or text channel. Set RESEARCH_CHANNEL_ID to its ID.")
             return None
         return channel
 
+    @staticmethod
+    def is_forum(channel) -> bool:
+        return isinstance(channel, discord.ForumChannel)
+
+    def instructions_for(self, channel) -> str:
+        return INSTRUCTIONS_FORUM if self.is_forum(channel) else INSTRUCTIONS_PRIVATE
+
     async def bot_threads(self, channel) -> list:
+        forum = self.is_forum(channel)
         threads = {t.id: t for t in channel.threads}
-        async for t in channel.archived_threads(private=True, limit=None):
+        archived = channel.archived_threads(limit=None) if forum else \
+            channel.archived_threads(private=True, limit=None)
+        async for t in archived:
             threads.setdefault(t.id, t)
         me = self.bot.user.id if self.bot.user else None
-        return [t for t in threads.values() if t.owner_id == me and t.type == discord.ChannelType.private_thread]
+        return [t for t in threads.values()
+                if t.owner_id == me and (forum or t.type == discord.ChannelType.private_thread)]
 
     async def first_message(self, thread):
         try:
@@ -228,30 +250,51 @@ class ResearchChat(commands.Cog):
             return None
         return None
 
-    async def scan(self, channel) -> dict:
-        """Each capper's thread(s) with its opening message, read from the first message of every bot thread."""
-        owned = {}
+    async def scan(self, channel):
+        """The forum's instructions post (if any) and each capper's thread(s) with its opening message."""
+        instructions, owned = None, {}
         for thread in sorted(await self.bot_threads(channel), key=lambda t: t.id):
             intro = await self.first_message(thread)
-            match = THREAD_OWNER.search(intro.content or "") if intro is not None else None
+            text = (intro.content or "") if intro is not None else ""
+            if INSTRUCTIONS_MARK in text and instructions is None:
+                instructions = (thread, intro)
+                continue
+            match = THREAD_OWNER.search(text)
             if match:
                 owned.setdefault(int(match.group(1)), []).append((thread, intro))
-        return owned
+        return instructions, owned
 
-    async def ensure_instructions(self, channel) -> None:
+    async def ensure_instructions(self, channel, found) -> None:
+        text = self.instructions_for(channel)
+        if self.is_forum(channel):
+            if found is None:
+                created = await channel.create_thread(name=INSTRUCTIONS_TITLE, content=text,
+                                                      allowed_mentions=discord.AllowedMentions.none(),
+                                                      reason="Research desk instructions")
+                await created.thread.edit(pinned=True, locked=True)
+                self.instructions_id = created.thread.id
+                logger.info("research_instructions_posted thread=%s", created.thread.id)
+                return
+            thread, intro = found
+            if intro.content != text:
+                await intro.edit(content=text, allowed_mentions=discord.AllowedMentions.none())
+            if thread.archived or not thread.locked or not thread.flags.pinned:
+                await thread.edit(archived=False, pinned=True, locked=True)
+            self.instructions_id = thread.id
+            return
         me = self.bot.user.id if self.bot.user else None
         pins = await channel.pins()
-        found = next((m for m in pins if m.author.id == me and INSTRUCTIONS_MARK in (m.content or "")), None)
-        if found is None:
-            found = await channel.send(INSTRUCTIONS, allowed_mentions=discord.AllowedMentions.none())
-            await found.pin(reason="Research desk instructions")
+        pinned = next((m for m in pins if m.author.id == me and INSTRUCTIONS_MARK in (m.content or "")), None)
+        if pinned is None:
+            pinned = await channel.send(text, allowed_mentions=discord.AllowedMentions.none())
+            await pinned.pin(reason="Research desk instructions")
             async for message in channel.history(limit=5):
                 if message.type == discord.MessageType.pins_add:
                     await message.delete()
-            logger.info("research_instructions_posted message=%s", found.id)
-        elif found.content != INSTRUCTIONS:
-            await found.edit(content=INSTRUCTIONS, allowed_mentions=discord.AllowedMentions.none())
-        self.instructions_id = found.id
+            logger.info("research_instructions_posted message=%s", pinned.id)
+        elif pinned.content != text:
+            await pinned.edit(content=text, allowed_mentions=discord.AllowedMentions.none())
+        self.instructions_id = pinned.id
 
     async def reconcile(self) -> None:
         async with self.sync_lock:
@@ -261,13 +304,29 @@ class ResearchChat(commands.Cog):
                 logger.exception("research_threads_sync_failed")
                 await self.alert_staff("research_threads", f"Research thread sync failed: `{str(exc)[:1500]}`")
 
+    async def create_capper_thread(self, channel, member):
+        private = not self.is_forum(channel)
+        if not private:
+            created = await channel.create_thread(name=thread_name(member), content=thread_intro(member, False),
+                                                  allowed_mentions=discord.AllowedMentions.none(),
+                                                  auto_archive_duration=10080, reason="New capper research thread")
+            return created.thread, created.message
+        thread = await channel.create_thread(name=thread_name(member), type=discord.ChannelType.private_thread,
+                                             invitable=False, auto_archive_duration=10080,
+                                             reason="New capper research thread")
+        intro = await thread.send(thread_intro(member), allowed_mentions=discord.AllowedMentions.none())
+        await thread.add_user(member)
+        return thread, intro
+
     async def _reconcile(self) -> None:
         channel = await self.get_channel()
         if channel is None:
             return
-        await self.ensure_instructions(channel)
+        private = not self.is_forum(channel)
+        instructions, owned = await self.scan(channel)
+        await self.ensure_instructions(channel, instructions)
         threads = {}
-        for capper_id, found in (await self.scan(channel)).items():
+        for capper_id, found in owned.items():
             threads[capper_id] = found[0]
             for extra, _ in found[1:]:
                 await extra.delete(reason="Duplicate research thread")
@@ -287,20 +346,15 @@ class ResearchChat(commands.Cog):
             await threads.pop(capper_id)[0].delete(reason="No longer a capper")
             logger.info("research_thread_removed capper=%s", capper_id)
         for capper_id in sorted(wanted - set(threads)):
-            member = members[capper_id]
-            thread = await channel.create_thread(name=thread_name(member), type=discord.ChannelType.private_thread,
-                                                 invitable=False, auto_archive_duration=10080,
-                                                 reason="New capper research thread")
-            intro = await thread.send(thread_intro(member), allowed_mentions=discord.AllowedMentions.none())
-            await thread.add_user(member)
-            threads[capper_id] = (thread, intro)
-            logger.info("research_thread_added capper=%s thread=%s", capper_id, thread.id)
+            threads[capper_id] = await self.create_capper_thread(channel, members[capper_id])
+            logger.info("research_thread_added capper=%s thread=%s", capper_id, threads[capper_id][0].id)
         for capper_id in sorted(wanted & set(threads)):
             member, (thread, intro) = members[capper_id], threads[capper_id]
             if thread.name != thread_name(member):
                 await thread.edit(name=thread_name(member))
-                await intro.edit(content=thread_intro(member), allowed_mentions=discord.AllowedMentions.none())
-            if not thread.archived:
+            if intro.content != thread_intro(member, private):
+                await intro.edit(content=thread_intro(member, private), allowed_mentions=discord.AllowedMentions.none())
+            if private and not thread.archived:
                 await self.limit_members(thread, member, guild)
         self.thread_cappers = {t.id: c for c, (t, _) in threads.items()}
 
@@ -325,7 +379,8 @@ class ResearchChat(commands.Cog):
                 if channel is None:
                     return
                 deleted = 0
-                for found in (await self.scan(channel)).values():
+                _, owned = await self.scan(channel)
+                for found in owned.values():
                     for thread, intro in found:
                         if thread.last_message_id in (None, intro.id):
                             continue
@@ -342,7 +397,7 @@ class ResearchChat(commands.Cog):
     async def capper_for(self, thread) -> int | None:
         if thread.id in self.thread_cappers:
             return self.thread_cappers[thread.id]
-        if self.bot.user is None or thread.owner_id != self.bot.user.id:
+        if thread.id == self.instructions_id or self.bot.user is None or thread.owner_id != self.bot.user.id:
             return None
         intro = await self.first_message(thread)
         match = THREAD_OWNER.search(intro.content or "") if intro is not None else None
