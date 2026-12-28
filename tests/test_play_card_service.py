@@ -489,6 +489,23 @@ def test_free_play_without_starter_or_saved_slip_never_creates_placeholder_asset
     cards.service.db.upsert.assert_not_called()
 
 
+def test_link_only_free_play_can_be_regenerated_without_masking_missing_slips(cards):
+    from src.services.sportsbook_share import SportsbookShare
+
+    data = play(tracking_scope="capper", free_play_thread_id="500",
+                link_only=True, sportsbook_share=SportsbookShare("BetMGM", "https://example.com/share"))
+    files = asyncio.run(cards.service.forum_files(data, cards.guild, legs=[]))
+    for file in files:
+        file.close()
+    assert cards.saved[232]["link_only"] is True
+    files = asyncio.run(cards.service.forum_files(
+        play(tracking_scope="capper", free_play_thread_id="500", message_id="501"),
+        cards.guild, legs=[],
+    ))
+    for file in files:
+        file.close()
+
+
 def test_free_play_player_total_uses_names_in_selection_for_artwork_only(cards):
     leg = {"selection": "Over 70.5 total points in Alex Smith v Blake Jones",
            "details": {"sport": "other", "market": "total", "away_name": None, "home_name": None}}

@@ -501,6 +501,7 @@ class ConfirmImageView(discord.ui.View):
                 if isinstance(self.parsed.get("sportsbook_share"), SportsbookShare):
                     payload["sportsbook_share"] = self.parsed["sportsbook_share"]
                     payload["shared_slip_image"] = self.parsed["shared_slip_image"]
+                    payload["link_only"] = self.parsed["shared_slip_image"] is None
             payload["image_url"] = self.parsed.get("image_url")
             repost = None
             if not free_post and self.source_message_id and interaction.channel is not None:

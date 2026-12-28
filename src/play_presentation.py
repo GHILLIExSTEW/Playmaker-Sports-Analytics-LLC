@@ -344,7 +344,7 @@ class PlayPresentation(commands.Cog):
         return await send_play_card(channel, payload, embed=embed)
 
     async def publish_capper_free_play(
-        self, guild: discord.Guild, author: discord.abc.User, payload: dict, *, slip: bytes,
+        self, guild: discord.Guild, author: discord.abc.User, payload: dict, *, slip: bytes | None,
     ) -> discord.Message:
         channel = await self.resolve_channel(FREE_PLAYS_CHANNEL_ID, "FREE_PLAYS_CHANNEL_ID", required=True)
         if channel is None or channel.guild.id != guild.id:

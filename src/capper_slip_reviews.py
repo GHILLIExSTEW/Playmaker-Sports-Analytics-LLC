@@ -75,6 +75,18 @@ SUBMISSION_NOTICE = (
 )
 
 
+def review_slip_image(review: dict) -> bytes | None:
+    encoded = review.get("slip_base64")
+    if encoded:
+        image = base64.b64decode(encoded, validate=True)
+        if image:
+            return image
+    elif (review.get("shared_slip") is True and review.get("link_only") is True
+          and review.get("sportsbook_share_url")):
+        return None
+    raise ValueError("The original slip evidence is missing; preserve the source for staff reconciliation.")
+
+
 def review_view(message_id: int, *, draft: bool = False, approval: bool = False, free_play: bool = False) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
     for action, label, style in (
@@ -341,7 +353,7 @@ class CapperSlipReviews(commands.Cog):
         get_testing: Callable[[], bool],
         tracked_operators: Callable[[], Awaitable[set[int] | None]],
         request_insight: Callable[[int], Awaitable[bool]],
-        publish_free_play: Callable[[discord.Guild, discord.abc.User, dict, bytes], Awaitable[discord.Message]],
+        publish_free_play: Callable[[discord.Guild, discord.abc.User, dict, bytes | None], Awaitable[discord.Message]],
         images: ImagePlayService | None = None, store: SlipReviewStore | None = None,
     ) -> None:
         self.bot = bot
@@ -1350,6 +1362,7 @@ class CapperSlipReviews(commands.Cog):
         if message.id in self.intake_ids:
             return
         self.intake_ids.add(message.id)
+        registering = False
         try:
             if await asyncio.to_thread(self.store.find, message.id, columns="message_id"):
                 return
@@ -1381,8 +1394,11 @@ class CapperSlipReviews(commands.Cog):
             if share:
                 review["shared_slip"] = True
                 review["sportsbook_share_url"] = share.url
+                review["link_only"] = sanitized is None
+            registering = True
             if not await asyncio.to_thread(self.store.register, message.id, review):
                 return
+            registering = False
             image_url = f"data:image/png;base64,{encoded}" if encoded else ""
             if share:
                 parsed = await asyncio.to_thread(
@@ -1423,6 +1439,43 @@ class CapperSlipReviews(commands.Cog):
                 if file is not None:
                     file.close()
         except Exception as exc:
+            registration_missing = False
+            if registering:
+                try:
+                    registration_missing = not await asyncio.to_thread(
+                        self.store.find, message.id, columns="message_id",
+                    )
+                except Exception:
+                    logger.exception("slip_registration_readback_failed message=%s", message.id)
+                if not registration_missing:
+                    await self.publisher.staff_alert(
+                        f"slip_registration:{message.id}",
+                        f"Slip review {message.id} registration is uncertain: {str(exc)[:800]}. "
+                        "A ballot exists or could not be checked. Inspect it, saved plays and Discord before retrying.",
+                    )
+                    await message.channel.send(
+                        f"<@{message.author.id}>, this slip needs staff reconciliation. "
+                        "Please leave it in place and don't repost.",
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
+                    return
+            if registration_missing:
+                reason = f"Slip registration failed: {str(exc)[:800]}"
+                fingerprint = hashlib.sha256(reason.encode("utf-8")).hexdigest()
+                forum_id = str(message.channel.parent_id) if isinstance(message.channel, discord.Thread) else None
+                if await asyncio.to_thread(self.store.claim_invalid, message.id, fingerprint, reason, forum_id):
+                    logger.error("slip_registration_failed message=%s reason=%s", message.id, exc)
+                    await self.publisher.staff_alert(
+                        f"slip_registration:{message.id}",
+                        f"Slip review {message.id} could not be registered: {str(exc)[:800]}. "
+                        "No ballot was found. Inspect saved plays and Discord before any manual retry.",
+                    )
+                    await message.channel.send(
+                        f"<@{message.author.id}>, the bot could not register this slip. Staff have been alerted. "
+                        "Leave this post in place while it retries; don't repost.",
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
+                return
             detail = (
                 f"{str(exc)[:500].rstrip('.')}. Correct the slip and submit a fresh post." if isinstance(exc, ValueError)
                 else "the bot hit an error (staff have been alerted). Submit a fresh post to try again."
@@ -1667,7 +1720,7 @@ class CapperSlipReviews(commands.Cog):
         source = await self.publishing_source(channel, row)
         payload = await self.publisher.publish_approved(
             source, row["review"]["parsed"], decision,
-            slip=base64.b64decode(row["review"]["slip_base64"], validate=True),
+            slip=review_slip_image(row["review"]),
             share=sportsbook_share(
                 row["review"]["source_text"], (row["review"].get("sportsbook_share_url") or "",),
             ) if row["review"].get("shared_slip") else None,
@@ -1835,6 +1888,7 @@ class CapperSlipReviews(commands.Cog):
 
     async def publish_personal_free_play(self, guild: discord.Guild, row: dict) -> tuple[discord.Message, int]:
         review = row["review"]
+        slip = review_slip_image(review)
         parsed = review["parsed"]
         raw_units = parsed.get("units")
         if row.get("policy_version") == "slip-v3" or (review.get("personal_free_play") or {}).get("provided_by"):
@@ -1887,8 +1941,9 @@ class CapperSlipReviews(commands.Cog):
             payload["sportsbook_share"] = sportsbook_share(
                 review["source_text"], (review.get("sportsbook_share_url") or "",),
             )
+            payload["link_only"] = review.get("link_only") is True
         message = await self.publish_free_play(
-            guild, author, payload, base64.b64decode(review["slip_base64"], validate=True),
+            guild, author, payload, slip,
         )
         await asyncio.to_thread(self.publisher.official.attach_message_id, payload["play_id"], message.id)
         if not parsed.get("entry_payout"):

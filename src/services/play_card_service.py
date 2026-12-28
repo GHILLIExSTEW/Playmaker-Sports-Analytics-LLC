@@ -434,7 +434,12 @@ class PlayCardService:
         legs: list[dict] | None = None, source: discord.Message | None = None,
     ) -> dict:
         assets = await asyncio.to_thread(self.load, int(play["id"]))
-        if _use_matchup_artwork(play) and slip is None and source is None and not (assets and assets.get("slip_base64")):
+        share = play.get("sportsbook_share")
+        link_only = bool(
+            assets.get("link_only") if assets is not None
+            else not slip and play.get("link_only") is True and share and share.url
+        )
+        if _use_matchup_artwork(play) and not slip and source is None and not link_only and not (assets and assets.get("slip_base64")):
             raise ValueError("Cannot replace a Free Play without a saved slip.")
         if assets is not None and legs:
             badge, label = await self.badge(play, legs)
@@ -445,7 +450,7 @@ class PlayCardService:
                 if assets is None:
                     raise RuntimeError("Updated play-card artwork could not be read back.")
         if assets is None:
-            if slip is None and source is not None:
+            if not slip and source is not None and not link_only:
                 attachment = next((item for item in source.attachments if (item.content_type or "").startswith("image/")), None)
                 if attachment is not None:
                     if attachment.filename.startswith((CARD_PREFIX, MATCHUP_PREFIX)):
@@ -478,6 +483,7 @@ class PlayCardService:
             assets = {
                 "play_id": int(play["id"]),
                 "slip_base64": base64.b64encode(slip).decode("ascii") if slip else None,
+                "link_only": link_only,
                 "badge_base64": base64.b64encode(badge).decode("ascii"), "badge_label": label,
             }
             await asyncio.to_thread(self.db.upsert, "play_card_assets", assets, ["play_id"])
@@ -501,7 +507,7 @@ class PlayCardService:
         if free_play:
             play = {**play, "forum_preview": True, "message_id": None}
         assets = await self._assets(play, guild, slip=slip, legs=legs, source=source)
-        if free_play and not assets["slip_base64"]:
+        if free_play and not assets["slip_base64"] and not assets.get("link_only"):
             raise ValueError("Cannot replace a Free Play without a saved slip.")
         preview = await self.forum_preview(play, legs, assets)
         card = await self._card_file(play, guild, assets)

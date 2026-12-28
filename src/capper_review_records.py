@@ -102,6 +102,9 @@ def record_text(row: dict, play: dict | None) -> str:
         lines.append("Bet details could not be extracted; see the saved original slip.")
     if review.get("source_text"):
         lines.append(f"Original note: {review['source_text']}")
+    if (review.get("shared_slip") and review.get("sportsbook_share_url")
+            and review["sportsbook_share_url"] not in (review.get("source_text") or "")):
+        lines.append(f"Shared sportsbook link: {review['sportsbook_share_url']}")
     if row.get("votes"):
         lines.append(f"Saved decision / votes: {row['votes']}")
     if row.get("error"):
@@ -128,7 +131,7 @@ def record_content(row: dict, play: dict | None) -> str:
 
 def summary_ballot(row: dict) -> dict:
     return {**row, "review": {key: value for key, value in row["review"].items()
-                             if key not in {"source_text", "slip_base64", "image_filename"}}}
+                             if key not in {"source_text", "slip_base64", "image_filename", "sportsbook_share_url"}}}
 
 
 def evidence_expired(record: dict) -> bool:
@@ -206,6 +209,13 @@ class ReviewRecords:
             thread = await self.dated_thread(forum, date)
             play = await asyncio.to_thread(self.store.play, message_id)
             content = record_content(row, play)
+            review = row["review"]
+            encoded = review.get("slip_base64") or ""
+            if not encoded and not (
+                review.get("shared_slip") is True and review.get("link_only") is True
+                and review.get("sportsbook_share_url")
+            ):
+                raise RuntimeError("The original review evidence is missing; preserve the source.")
             if record:
                 if record["record_message_id"] == "sending":
                     raise RuntimeError(f"Record for slip {message_id} was interrupted. Link its Discord message in capper_review_records before deleting the original.")
@@ -214,7 +224,7 @@ class ReviewRecords:
                     raise RuntimeError("Saved daily record is not bot-owned.")
                 await message.edit(content=content, allowed_mentions=discord.AllowedMentions.none())
             else:
-                slip = base64.b64decode(row["review"]["slip_base64"], validate=True)
+                slip = base64.b64decode(encoded, validate=True)
                 archive_text = record_text(row, play).encode("utf-8")
                 if max(len(slip), len(archive_text)) > forum.guild.filesize_limit:
                     raise RuntimeError("The saved evidence exceeds this server's upload limit; preserve the source.")
@@ -223,10 +233,9 @@ class ReviewRecords:
                 }, "message_id")
                 if not claimed:
                     raise RuntimeError("This slip record was already claimed. Reconcile its saved Discord message before retrying.")
-                files = [
-                    discord.File(BytesIO(archive_text), filename=f"review-{message_id}.txt"),
-                    discord.File(BytesIO(slip), filename=row["review"]["image_filename"]),
-                ]
+                files = [discord.File(BytesIO(archive_text), filename=f"review-{message_id}.txt")]
+                if slip:
+                    files.append(discord.File(BytesIO(slip), filename=review["image_filename"]))
                 try:
                     message = await thread.send(content, files=files, allowed_mentions=discord.AllowedMentions.none())
                 finally:
@@ -237,7 +246,7 @@ class ReviewRecords:
                 }, {"message_id": message_id})
             # Deletion is allowed only after the saved archive message can be read back.
             archived = await thread.fetch_message(message.id)
-            if archived.author.id != self.bot.user.id or archived.content != content or len(archived.attachments) < 2:
+            if archived.author.id != self.bot.user.id or archived.content != content or len(archived.attachments) < (2 if encoded else 1):
                 raise RuntimeError("Daily record could not be verified; the original review will be preserved.")
             if record:
                 await asyncio.to_thread(self.store.update, "capper_review_records", {

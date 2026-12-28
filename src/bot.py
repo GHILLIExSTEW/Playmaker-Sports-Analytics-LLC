@@ -287,7 +287,7 @@ async def publish_play_message(
 
 
 async def publish_capper_free_play(
-    guild: discord.Guild, author: discord.abc.User, payload: dict, slip: bytes,
+    guild: discord.Guild, author: discord.abc.User, payload: dict, slip: bytes | None,
 ) -> discord.Message:
     return await get_play_presentation().publish_capper_free_play(guild, author, payload, slip=slip)
 

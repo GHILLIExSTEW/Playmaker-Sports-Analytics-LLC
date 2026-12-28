@@ -17,6 +17,13 @@ async function setup(t) {
       status text, play_text text
     );
     create table public.play_legs (play_id bigint, leg_number integer, odds integer not null);
+    create table public.play_card_assets (play_id bigint primary key, slip_base64 text);
+    create table public.capper_review_records (
+      message_id text primary key, revision bigint, rendered_revision bigint, rendered_content text,
+      evidence_removed_at timestamptz, evidence_purge_started_at timestamptz,
+      source_deleted_at timestamptz, evidence_eligible_at timestamptz
+    );
+    create function public.capper_record_is_resolved(text) returns boolean language sql as $$ select true $$;
     create table public.users (id bigint primary key, discord_user_id text);
     create table public.capper_ballots (
       message_id text primary key, policy_version text, state text not null default 'pending',
@@ -31,8 +38,30 @@ async function setup(t) {
   await db.exec(await readFile(new URL('../../supabase/migrations/20261129010000_objective_capper_play_policy.sql', import.meta.url), 'utf8'))
   await db.exec(await readFile(new URL('../../supabase/migrations/20261227000000_play_unit_ranges.sql', import.meta.url), 'utf8'))
   await db.exec(await readFile(new URL('../../supabase/migrations/20261227202400_official_stake_routing.sql', import.meta.url), 'utf8'))
+  await db.exec(await readFile(new URL('../../supabase/migrations/20261228213000_link_only_slip_evidence.sql', import.meta.url), 'utf8'))
   return db
 }
+
+test('registration accepts a shared link without an image but rejects missing evidence', async (t) => {
+  const db = await setup(t)
+  const register = (id, review) => db.query('select public.register_capper_slip($1,$2)', [id, review])
+  await register('990', {
+    author_id: '42', shared_slip: true, link_only: true, sportsbook_share_url: 'https://sportsbook.example/share/123',
+    source_text: 'https://sportsbook.example/share/123', slip_base64: '',
+  })
+  await assert.rejects(register('991', { author_id: '42', slip_base64: '' }), /image or shared link/)
+  await assert.rejects(register('992', { author_id: '42', shared_slip: true, sportsbook_share_url: '' }), /image or shared link/)
+  await assert.rejects(register('993', {
+    author_id: '42', shared_slip: true, sportsbook_share_url: 'https://sportsbook.example/share/123',
+  }), /image or shared link/)
+  await db.exec(`insert into public.capper_review_records
+    (message_id, revision, evidence_purge_started_at, source_deleted_at, evidence_eligible_at)
+    values ('990', 1, now(), now(), now() - interval '366 days')`)
+  await db.query("select public.complete_capper_record_refresh('990', 1, 'summary', true)")
+  const saved = (await db.query("select review from public.capper_ballots where message_id='990'")).rows[0].review
+  assert.equal(saved.sportsbook_share_url, undefined)
+  assert.equal(saved.source_text, undefined)
+})
 
 async function openSlip(db, id, author, roster, parsed) {
   await db.query('select public.register_capper_slip($1,$2)', [id, {

@@ -48,6 +48,13 @@ def test_review_embed_warns_when_payout_needs_confirmation():
     assert "Flex or tiered" in fields["Payout needs confirmation"]
 
 
+def test_missing_original_image_is_not_treated_as_an_intentional_link_only_review():
+    review = saved_row()["review"]
+    review.update(slip_base64="", shared_slip=True, sportsbook_share_url="https://example.com/share")
+    with pytest.raises(ValueError, match="evidence is missing"):
+        module.review_slip_image(review)
+
+
 def make_cog(monkeypatch):
     monkeypatch.setattr(module, "GUILD_ID", 123)
     monkeypatch.setattr(module, "CONFIRMATION_CHANNEL_ID", 200)
@@ -103,14 +110,16 @@ def make_cog(monkeypatch):
     return cog, channel, prompt
 
 
-@pytest.mark.parametrize("shared", [False, True])
-def test_free_forum_opt_in_completes_with_claimed_parent_not_new_thread(monkeypatch, shared):
+@pytest.mark.parametrize(("shared", "link_only"), [(False, False), (True, False), (True, True)])
+def test_free_forum_opt_in_completes_with_claimed_parent_not_new_thread(monkeypatch, shared, link_only):
     monkeypatch.setattr("src.play_presentation.UNABATED_API_KEY", "test-only")
     cog, channel, _ = make_cog(monkeypatch)
     row = saved_row()
     link = "https://sportsbook.fanduel.com/addToBetslip?shareCode=abc123"
     if shared:
         row["review"].update(shared_slip=True, source_text=link)
+    if link_only:
+        row["review"].update(slip_base64="", link_only=True, sportsbook_share_url=link)
     row.update(policy_version="slip-v3", state="rejected", decision={"outcome": "rejected"})
     cog.store.get.return_value = row
     cog.store.complete_personal_free_play.return_value = True
@@ -123,6 +132,8 @@ def test_free_forum_opt_in_completes_with_claimed_parent_not_new_thread(monkeypa
     published = cog.publish_free_play.await_args.args[2]
     if shared:
         assert published["sportsbook_share"].url == link
+        assert published["link_only"] is link_only
+        assert (cog.publish_free_play.await_args.args[3] is None) is link_only
         cog.bot.dispatch.assert_called_once_with(
             "sportsbook_lookup", cog.publish_free_play.return_value, 7,
             published["leg_records"], row["event_starts_at"], link,
@@ -1622,6 +1633,58 @@ def test_shared_ballot_reads_link_from_discord_embed_without_text_or_attachment(
     assert cog.publisher.images.extract_play.call_args.args[1].startswith("Read only this shared ticket.")
     assert url not in cog.publisher.images.extract_play.call_args.args[1]
     cog.publisher.staff_alert.assert_not_awaited()
+
+
+def test_link_only_review_registers_and_publishes_without_an_image(monkeypatch):
+    cog, _, prompt = make_cog(monkeypatch)
+    thread = review_thread()
+    thread.name, thread.send = "1.75u Wolves ML", AsyncMock(return_value=prompt)
+    source, _ = slip_source(thread)
+    source.content = "https://sports.nj.betmgm.com/en/sports?options=123-456-789"
+    source.attachments, source.embeds = [], []
+    monkeypatch.setattr(module, "slip_image", AsyncMock(return_value=None))
+    monkeypatch.setattr(module, "extract_shared_play", Mock(return_value={
+        "units": None, "legs": [{"selection": "Wolves ML", "odds": 100}],
+    }))
+    asyncio.run(cog.intake(source, []))
+    review = cog.store.update_review.call_args_list[0].kwargs["review"]
+    assert review["slip_base64"] == "" and review["shared_slip"] is True
+    row = {**saved_row(), "review": review, "policy_version": "slip-v3"}
+    cog.store.get.return_value = row
+    cog.store.finalize_v3.return_value = {"outcome": "processing", "units": 1.75}
+    thread.fetch_message.side_effect = [prompt, source]
+    asyncio.run(cog.evaluate_v3(thread, row))
+    assert cog.publisher.publish_approved.await_args.kwargs["slip"] is None
+
+
+def test_registration_error_without_ballot_is_reported_once_and_not_failed(monkeypatch):
+    cog, channel, _ = make_cog(monkeypatch)
+    source, image = slip_source(channel)
+    cog.store.register.side_effect = RuntimeError("registration unavailable")
+    cog.store.claim_invalid.side_effect = [True, False]
+
+    asyncio.run(cog.intake(source, [image]))
+    asyncio.run(cog.intake(source, [image]))
+
+    cog.store.fail.assert_not_called()
+    cog.publisher.staff_alert.assert_awaited_once()
+    assert "registration" in cog.publisher.staff_alert.await_args.args[1].lower()
+    channel.send.assert_awaited_once()
+    assert "don't repost" in channel.send.await_args.args[0]
+
+
+def test_uncertain_registration_never_fails_a_ballot_that_was_saved(monkeypatch):
+    cog, channel, _ = make_cog(monkeypatch)
+    source, image = slip_source(channel)
+    cog.store.find.side_effect = [None, {"message_id": "500"}]
+    cog.store.register.side_effect = RuntimeError("response lost")
+
+    asyncio.run(cog.intake(source, [image]))
+
+    cog.store.fail.assert_not_called()
+    cog.store.claim_invalid.assert_not_called()
+    assert "uncertain" in cog.publisher.staff_alert.await_args.args[1]
+    assert "don't repost" in channel.send.await_args.args[0]
 
 
 @pytest.mark.parametrize(("title", "shown", "prefill"), [

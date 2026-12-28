@@ -352,6 +352,33 @@ def test_shared_free_play_waits_for_matching_preview_and_keeps_it_through_confir
     cog.staff_alert.assert_not_awaited()
 
 
+def test_link_only_free_play_keeps_intent_through_confirmation(monkeypatch):
+    monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 303)
+    cog = submission()
+    source = message()
+    source.content = "https://sports.nj.betmgm.com/en/sports?options=123-456-789"
+    source.attachments, source.embeds = [], []
+    source.channel = Mock(spec=discord.Thread, id=source.id, parent_id=303)
+    source.channel.name = "0.75u"
+    monkeypatch.setattr(module, "slip_image", AsyncMock(return_value=None))
+    monkeypatch.setattr(module, "extract_shared_play", Mock(return_value=parsed()))
+    cog.publish_play.return_value.channel = SimpleNamespace(id=101)
+    interaction = request()
+    interaction.channel, interaction.channel_id = source.channel, source.id
+
+    async def check():
+        await cog.handle_message(source)
+        view = source.channel.send.await_args.kwargs["view"]
+        await view.review_image.callback(interaction)
+        await interaction.response.edit_message.await_args.kwargs["view"].confirm.callback(interaction)
+
+    asyncio.run(check())
+    published = cog.publish_play.await_args.args[1]
+    assert published["link_only"] is True and published["shared_slip_image"] is None
+    assert published["sportsbook_share"].book == "BetMGM"
+    cog.staff_alert.assert_not_awaited()
+
+
 def test_bot_created_free_play_credits_shared_author_and_stake(monkeypatch):
     monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 303)
     cog = submission()

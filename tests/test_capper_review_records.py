@@ -79,6 +79,27 @@ def test_record_contains_original_author_full_bet_decision_and_pending_result(mo
     store.update.assert_called()
 
 
+def test_link_only_review_archives_text_without_an_empty_image(monkeypatch):
+    records, _, _, message, _ = make_records(monkeypatch)
+    row = ballot()
+    row["review"].update(shared_slip=True, link_only=True, sportsbook_share_url="https://example.com/share",
+                         source_text="https://example.com/share", slip_base64="", image_filename="")
+    message.attachments = [Mock()]
+    asyncio.run(records.save(SimpleNamespace(id=500), row))
+    assert len(message.saved_files) == 1
+    assert b"https://example.com/share" in message.saved_files[0][1]
+    assert "sportsbook_share_url" not in module.summary_ballot(row)["review"]
+
+
+def test_missing_shared_image_does_not_delete_source_without_link_only_marker(monkeypatch):
+    records, _, thread, _, _ = make_records(monkeypatch)
+    row = ballot()
+    row["review"].update(shared_slip=True, sportsbook_share_url="https://example.com/share", slip_base64="")
+    with pytest.raises(RuntimeError, match="evidence is missing"):
+        asyncio.run(records.save(SimpleNamespace(id=500), row))
+    thread.send.assert_not_awaited()
+
+
 def test_existing_daily_post_and_record_are_reused_without_duplicate_sends(monkeypatch):
     records, forum, thread, _, store = make_records(monkeypatch)
     store.day.return_value = {"record_date": "2026-10-28", "forum_channel_id": str(forum.id), "thread_id": "700"}

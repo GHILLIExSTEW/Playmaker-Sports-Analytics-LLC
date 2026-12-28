@@ -299,6 +299,7 @@ class CapperBallots(commands.Cog):
             raise ValueError(payload["error"])
         if share:
             payload["sportsbook_share"] = share
+            payload["link_only"] = slip is None
         await asyncio.to_thread(
             self.store.finish, message.id, "processing", play_id=payload["play_id"], votes=decision["counts"],
         )
