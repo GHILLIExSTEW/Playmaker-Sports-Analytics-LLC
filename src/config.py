@@ -43,6 +43,9 @@ API_SPORTS_KEY = get_str("API_SPORTS_KEY")
 OPEN_METEO_API_KEY = get_str("OPEN_METEO_API_KEY")
 # Local injury-watch service (ESPN injury reports read by the local LLM); NFL uses API-Sports alone when empty.
 INJURY_WATCH_URL = get_str("INJURY_WATCH_URL")
+# Local research desk (web search + pages read by the local LLM); the research channel stays quiet when empty.
+RESEARCH_DESK_URL = get_str("RESEARCH_DESK_URL")
+RESEARCH_CHANNEL_ID = get_int("RESEARCH_CHANNEL_ID", 1587131718815719454)
 API_SPORTS_BUDGET_ENABLED = get_bool("API_SPORTS_BUDGET_ENABLED", False)
 MEMBER_STATS_REFRESH_ENABLED = get_bool("MEMBER_STATS_REFRESH_ENABLED", False)
 LIVE_STATS_MOD_ROLE_IDS = {1328120848992960543, 1347741218158678097, 1328149760766640190}
