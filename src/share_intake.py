@@ -15,7 +15,7 @@ from src.interaction_views import PreparedModalView
 from src.play_submission import FREE_PLAY_STARTER_DELAYS, UNKNOWN_MESSAGE, PlaySubmission
 from src.services.photo_service import accepted_photo
 from src.services.play_service import PlayService
-from src.services.sportsbook_share import sportsbook_share
+from src.services.sportsbook_share import sportsbook_share, validate_share_image
 from src.services.supabase_service import supabase_service
 
 logger = logging.getLogger("official_play_bot")
@@ -101,6 +101,7 @@ def shared_content(message) -> tuple[str, list]:
     share = sportsbook_share(text, (embed.url for embed in embeds))
     if not images and not share:
         raise ValueError("Share a supported sportsbook link or attach one slip image.")
+    validate_share_image(share, bool(images))
     if share and share.url not in text:
         text = f"{text}\n{share.url}".strip()
     if len(text) > 2000:

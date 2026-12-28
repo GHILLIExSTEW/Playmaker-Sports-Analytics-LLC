@@ -28,6 +28,15 @@ def test_shared_content_accepts_forwarded_embed_url_and_image():
     assert images == [image]
 
 
+def test_fanatics_short_link_requires_attached_slip_before_routing():
+    url = "https://fanatics.onelink.me/5kut/abc12345"
+    image = SimpleNamespace(content_type="image/png", size=100)
+    message = source(content=url, attachments=[image], embeds=[SimpleNamespace(url=url)])
+    assert module.shared_content(message) == (url, [image])
+    with pytest.raises(ValueError, match="Fanatics.*full slip image"):
+        module.shared_content(source(content=url))
+
+
 @pytest.mark.parametrize("message", [
     source(content=""),
     source(content=URL, snapshots=[SimpleNamespace(content="", attachments=[], embeds=[])] * 2),

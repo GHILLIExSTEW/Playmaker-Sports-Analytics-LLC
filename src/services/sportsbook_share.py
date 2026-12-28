@@ -71,6 +71,11 @@ def sportsbook_share(text: str, embedded_urls: Iterable[str | None] = ()) -> Spo
     except ValueError:
         raise ValueError("Use the sportsbook's original HTTPS share link.") from None
     host = parts.netloc.lower()
+    if host == "fanatics.onelink.me":
+        if (parts.scheme == "https" and re.fullmatch(r"/5kut/[A-Za-z0-9]{8}/?", parts.path)
+                and not parts.query and not parts.fragment):
+            return SportsbookShare("Fanatics", url)
+        raise ValueError("Unsupported link. Use a public sportsbook bet share link or submit the slip image without it.")
     book = BOOKS.get(host)
     if (
         host in {"betmgm.com", "www.betmgm.com", "sports.betmgm.com"}
@@ -113,11 +118,17 @@ def sportsbook_share(text: str, embedded_urls: Iterable[str | None] = ()) -> Spo
     return SportsbookShare(book, url)
 
 
+def validate_share_image(share: SportsbookShare | None, has_image: bool) -> None:
+    if share and not has_image and urlsplit(share.url).netloc.lower() == "fanatics.onelink.me":
+        raise ValueError("Fanatics short links require a full slip image showing every selection and odds.")
+
+
 async def slip_image(
     message: discord.Message, images: list[discord.Attachment], share: SportsbookShare | None,
 ) -> bytes | None:
     if len(images) > 1:
         raise ValueError("Submit one slip image per post so responses refer to one exact play.")
+    validate_share_image(share, bool(images))
     if images:
         if not accepted_photo(images[0]):
             raise ValueError("Upload one static JPEG, PNG, or WebP of at most 10 MB.")

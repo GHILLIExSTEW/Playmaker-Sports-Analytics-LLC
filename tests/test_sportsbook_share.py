@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import nullcontext
 from unittest.mock import Mock
 
@@ -14,6 +15,7 @@ DK = "https://sportsbook.draftkings.com/social/post/12345678-1234-4567-89ab-1234
 @pytest.mark.parametrize(("book", "url"), [
     ("DraftKings", DK),
     ("FanDuel", "https://account.sportsbook.fanduel.com/sportsbook/addToBetslip?marketId[0]=42.1&selectionId[0]=12"),
+    ("Fanatics", "https://fanatics.onelink.me/5kut/abc12345"),
     ("BetMGM", "https://sports.nj.betmgm.com/en/sports?options=123-456-789"),
     ("BetMGM", "https://www.ma.betmgm.com/en/sports/share-my-bet/f24c1d3f1"),
     ("BetMGM", "https://ma.betmgm.com/en/sports/share-my-bet/f24c1d3f1"),
@@ -70,12 +72,22 @@ def test_link_only_share_reads_public_page_without_an_image(monkeypatch):
     "https://www.unibet.com/login",
     "https://ballybet.com/login",
     "https://betparx.com/login",
+    "https://fanatics.onelink.me/5kut",
+    "https://fanatics.onelink.me/other/abc12345",
+    "https://fanatics.onelink.me/5kut/abc12345?next=https://example.com",
+    "https://fanatics.onelink.me.example.com/5kut/abc12345",
     f"{DK}\n{DK}2",
     DK + "x" * 512,
 ])
 def test_invalid_or_ambiguous_links_never_become_buttons(text):
     with pytest.raises(ValueError):
         sportsbook_share(text)
+
+
+def test_fanatics_short_link_without_a_slip_image_fails_before_preview():
+    share = sportsbook_share("https://fanatics.onelink.me/5kut/abc12345")
+    with pytest.raises(ValueError, match="Fanatics.*full slip image"):
+        asyncio.run(module.slip_image(Mock(), [], share))
 
 
 def test_partial_ticket_checks_public_page_without_sending_link_or_scripts_to_vision(monkeypatch):
