@@ -123,6 +123,29 @@ def click(env, manager=True, guild=None):
     )
 
 
+@pytest.mark.parametrize("bulk", [False, True])
+def test_winning_slips_deletion_is_logged_even_without_cached_message(env, caplog, bulk):
+    payload = SimpleNamespace(guild_id=123, channel_id=101, message_id=1001, message_ids={1001, 1002})
+    listener = env.cog.on_raw_bulk_message_delete if bulk else env.cog.on_raw_message_delete
+
+    asyncio.run(listener(payload))
+
+    assert "winning_slips_" in caplog.text
+    assert "1001" in caplog.text
+    if bulk:
+        assert "1002" in caplog.text
+
+
+@pytest.mark.parametrize("guild_id,channel_id", [(123, 111), (456, 101), (None, 101)])
+def test_deletions_outside_winning_slips_are_ignored(env, caplog, guild_id, channel_id):
+    payload = SimpleNamespace(guild_id=guild_id, channel_id=channel_id, message_id=1001, message_ids={1001})
+
+    asyncio.run(env.cog.on_raw_message_delete(payload))
+    asyncio.run(env.cog.on_raw_bulk_message_delete(payload))
+
+    assert "winning_slips_" not in caplog.text
+
+
 def test_recent_plays_query_is_official_published_newest_first_and_limited(monkeypatch):
     query = Mock()
     for method in ("select", "eq", "order", "limit"):

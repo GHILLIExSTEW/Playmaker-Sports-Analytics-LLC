@@ -199,6 +199,22 @@ class BangNotifications(commands.Cog):
         await self.validate_configuration()
         self.start_jobs()
 
+    @commands.Cog.listener()
+    async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
+        if payload.guild_id == GUILD_ID and payload.channel_id == WINNING_SLIPS_CHANNEL_ID:
+            logger.warning(
+                "winning_slips_message_deleted channel=%s message=%s",
+                payload.channel_id, payload.message_id,
+            )
+
+    @commands.Cog.listener()
+    async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent) -> None:
+        if payload.guild_id == GUILD_ID and payload.channel_id == WINNING_SLIPS_CHANNEL_ID:
+            logger.warning(
+                "winning_slips_bulk_messages_deleted channel=%s messages=%s",
+                payload.channel_id, sorted(payload.message_ids),
+            )
+
     @tasks.loop(minutes=1)
     async def refresh_bangs(self) -> None:
         try:
