@@ -1,10 +1,12 @@
 import asyncio
 from datetime import datetime, timezone
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import discord
 import pytest
+from PIL import Image
 
 import src.share_intake as module
 
@@ -26,6 +28,30 @@ def test_shared_content_accepts_forwarded_embed_url_and_image():
     text, images = module.shared_content(source(content="", snapshots=[snapshot]))
     assert text == URL
     assert images == [image]
+
+
+def test_shared_content_accepts_large_forwarded_image_but_enforces_upper_limit():
+    image = SimpleNamespace(content_type="image/png", size=module.MAX_PHOTO_BYTES + 1)
+    snapshot = SimpleNamespace(content="", attachments=[image], embeds=[])
+    assert module.shared_content(source(content="", snapshots=[snapshot]))[1] == [image]
+    image.size = module.MAX_SHARED_PHOTO_BYTES + 1
+    with pytest.raises(ValueError, match="50 MB"):
+        module.shared_content(source(content="", snapshots=[snapshot]))
+
+
+def test_large_shared_file_is_normalized_before_reupload(monkeypatch):
+    image = SimpleNamespace(
+        size=module.MAX_PHOTO_BYTES + 1, read=AsyncMock(return_value=b"large image"), to_file=AsyncMock(),
+    )
+    normalize = Mock(return_value=b"normalized")
+    monkeypatch.setattr(module, "sanitize_shared_photo", normalize)
+    files = asyncio.run(module.shared_files([image], module.MAX_PHOTO_BYTES))
+    try:
+        normalize.assert_called_once_with(b"large image", module.MAX_PHOTO_BYTES * 4 // 5)
+        assert files[0].filename == "slip.png" and files[0].fp.read() == b"normalized"
+        image.to_file.assert_not_awaited()
+    finally:
+        module.close_shared_files(files)
 
 
 def test_fanatics_short_link_requires_attached_slip_before_routing():
@@ -72,7 +98,7 @@ def test_submit_routes_once_and_keeps_author(monkeypatch, units, kind):
     prompt = SimpleNamespace(edit=AsyncMock())
     inbox.fetch_message = AsyncMock(side_effect=lambda message_id: original if message_id == 500 else prompt)
     forum = Mock(spec=discord.ForumChannel)
-    forum.guild = SimpleNamespace(id=123)
+    forum.guild = SimpleNamespace(id=123, filesize_limit=10 * 1024 * 1024)
     new_thread = SimpleNamespace(id=700, jump_url="https://discord.com/channels/123/700")
     forum.create_thread = AsyncMock(return_value=SimpleNamespace(thread=new_thread))
     reviews = SimpleNamespace(
@@ -252,7 +278,7 @@ def test_direct_ballot_routing_claims_once_and_preserves_original(monkeypatch, s
     monkeypatch.setattr(module, "claim", claim_once)
     monkeypatch.setattr(module, "update_entry", update)
     forum = Mock(spec=discord.ForumChannel)
-    forum.guild = SimpleNamespace(id=123)
+    forum.guild = SimpleNamespace(id=123, filesize_limit=10 * 1024 * 1024)
     thread = SimpleNamespace(id=700, jump_url="https://discord.com/channels/123/700")
     forum.create_thread = AsyncMock(
         side_effect=send_error,
@@ -264,11 +290,12 @@ def test_direct_ballot_routing_claims_once_and_preserves_original(monkeypatch, s
     )
     cog.dispatch = AsyncMock()
     message = source()
-    file = Mock()
     if image:
+        image_bytes = BytesIO()
+        Image.new("RGB", (20, 20), "white").save(image_bytes, format="PNG")
         message.content = ""
         message.attachments = [SimpleNamespace(
-            content_type="image/png", size=100, to_file=AsyncMock(return_value=file),
+            content_type="image/png", size=100, read=AsyncMock(return_value=image_bytes.getvalue()),
         )]
     message.channel = SimpleNamespace(id=500, send=AsyncMock())
     author = SimpleNamespace(id=42)
@@ -286,8 +313,9 @@ def test_direct_ballot_routing_claims_once_and_preserves_original(monkeypatch, s
     assert state["state"] == ("sending" if send_error else "created")
     forum.create_thread.assert_awaited_once()
     if image:
-        assert forum.create_thread.await_args.kwargs["files"] == [file]
-        assert file.close.call_count == 2
+        file = forum.create_thread.await_args.kwargs["files"][0]
+        assert file.filename == "slip.png" and file.fp.closed
+        assert message.attachments[0].read.await_count == 2
     if not send_error:
         cog.dispatch.assert_awaited_once_with("500", 700, "free", author)
         message.channel.send.assert_awaited_once()

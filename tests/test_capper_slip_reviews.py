@@ -123,7 +123,10 @@ def test_free_forum_opt_in_completes_with_claimed_parent_not_new_thread(monkeypa
     published = cog.publish_free_play.await_args.args[2]
     if shared:
         assert published["sportsbook_share"].url == link
-        cog.bot.dispatch.assert_not_called()
+        cog.bot.dispatch.assert_called_once_with(
+            "sportsbook_lookup", cog.publish_free_play.return_value, 7,
+            published["leg_records"], row["event_starts_at"], link,
+        )
     else:
         cog.bot.dispatch.assert_called_once_with(
             "sportsbook_lookup", cog.publish_free_play.return_value, 7, published["leg_records"], row["event_starts_at"],

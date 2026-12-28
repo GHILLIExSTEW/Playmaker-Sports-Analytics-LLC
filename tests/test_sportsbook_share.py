@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import nullcontext
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -88,6 +89,22 @@ def test_fanatics_short_link_without_a_slip_image_fails_before_preview():
     share = sportsbook_share("https://fanatics.onelink.me/5kut/abc12345")
     with pytest.raises(ValueError, match="Fanatics.*full slip image"):
         asyncio.run(module.slip_image(Mock(), [], share))
+
+
+def test_shared_link_without_preview_can_fall_back_to_public_text(monkeypatch):
+    monkeypatch.setattr(module, "_preview_image", AsyncMock(return_value=None))
+    assert asyncio.run(module.slip_image(Mock(), [], sportsbook_share(DK))) is None
+
+
+def test_shared_link_accepts_and_normalizes_large_attachment(monkeypatch):
+    image = SimpleNamespace(
+        content_type="image/png", size=module.MAX_PHOTO_BYTES + 1,
+        read=AsyncMock(return_value=b"large image"),
+    )
+    normalize = Mock(return_value=b"normalized")
+    monkeypatch.setattr(module, "sanitize_shared_photo", normalize)
+    assert asyncio.run(module.slip_image(Mock(), [image], sportsbook_share(DK))) == b"normalized"
+    normalize.assert_called_once_with(b"large image")
 
 
 def test_partial_ticket_checks_public_page_without_sending_link_or_scripts_to_vision(monkeypatch):

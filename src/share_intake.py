@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 from decimal import Decimal
+from io import BytesIO
 
 import discord
 from discord.ext import commands, tasks
@@ -13,7 +14,7 @@ from src.discord_retry import read_discord_history, retry_discord
 from src.capper_slip_reviews import SlipConfirmation
 from src.interaction_views import PreparedModalView
 from src.play_submission import FREE_PLAY_STARTER_DELAYS, UNKNOWN_MESSAGE, PlaySubmission
-from src.services.photo_service import accepted_photo
+from src.services.photo_service import MAX_PHOTO_BYTES, MAX_SHARED_PHOTO_BYTES, accepted_photo, sanitize_shared_photo
 from src.services.play_service import PlayService
 from src.services.sportsbook_share import sportsbook_share, validate_share_image
 from src.services.supabase_service import supabase_service
@@ -25,6 +26,7 @@ INBOX_TEXT = (
     "Enter your stake: 0.5–1.5u routes to Free Plays; 1.75–3u routes to Official review. "
     "Stakes use 0.25u increments. "
     "The bot creates a separate post and opens the usual review; confirm the details there. "
+    "Shared images up to 50 MB are resized if needed, subject to the 16-megapixel limit. "
     "Official submissions still require the handshake on READ FIRST. "
     "Your shared message stays here until the day's Official and Free Plays settle. "
     "Crop account numbers, names, balances and barcodes before sharing."
@@ -96,8 +98,8 @@ def shared_content(message) -> tuple[str, list]:
     images = [item for item in attachments if (item.content_type or "").startswith("image/")]
     if len(images) > 1 or len(attachments) != len(images):
         raise ValueError("Share one slip image or sportsbook link per message.")
-    if images and not accepted_photo(images[0]):
-        raise ValueError("Upload one static JPEG, PNG or WebP of at most 10 MB.")
+    if images and not accepted_photo(images[0], max_bytes=MAX_SHARED_PHOTO_BYTES):
+        raise ValueError("Share one static JPEG, PNG or WebP of at most 50 MB.")
     share = sportsbook_share(text, (embed.url for embed in embeds))
     if not images and not share:
         raise ValueError("Share a supported sportsbook link or attach one slip image.")
@@ -107,6 +109,27 @@ def shared_content(message) -> tuple[str, list]:
     if len(text) > 2000:
         raise ValueError("The shared message is too long. Share a shorter message.")
     return text, images
+
+
+async def shared_files(images: list, upload_limit: int) -> list[discord.File]:
+    files = []
+    try:
+        for image in images:
+            data = await image.read()
+            normalized = await asyncio.to_thread(
+                sanitize_shared_photo, data, min(MAX_PHOTO_BYTES, upload_limit) * 4 // 5,
+            )
+            files.append(discord.File(BytesIO(normalized), filename="slip.png"))
+        return files
+    except Exception:
+        close_shared_files(files)
+        raise
+
+
+def close_shared_files(files: list[discord.File]) -> None:
+    for file in files:
+        file.close()
+        file.fp.close()
 
 
 class SharedStakeModal(discord.ui.Modal, title="Choose your stake"):
@@ -398,41 +421,40 @@ class ShareIntake(commands.Cog):
             forum = await self.resolve_channel(FREE_PLAYS_CHANNEL_ID, "FREE_PLAYS_CHANNEL_ID", required=True)
         if not isinstance(forum, discord.ForumChannel) or forum.guild.id != GUILD_ID:
             raise ValueError("The destination forum is unavailable.")
-        if not await asyncio.to_thread(
-            update_entry, message_id, {"state": "sending", "kind": kind}, {"state": "ready"},
-        ):
-            raise ValueError("This share has already been processed.")
+        files = await shared_files(images, forum.guild.filesize_limit) if images else []
         try:
-            files = [await attachment.to_file() for attachment in images]
+            if not await asyncio.to_thread(
+                update_entry, message_id, {"state": "sending", "kind": kind}, {"state": "ready"},
+            ):
+                raise ValueError("This share has already been processed.")
             try:
                 created = await forum.create_thread(
                     name=f"{Decimal(units_text):g}u Shared slip", content=text or None, files=files,
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
-            finally:
-                for file in files:
-                    file.close()
-            if not await asyncio.to_thread(
-                update_entry, message_id, {"state": "created", "target_thread_id": str(created.thread.id)},
-                {"state": "sending", "kind": kind},
-            ):
-                raise RuntimeError(f"Created thread {created.thread.id} could not be linked to the shared submission.")
-            await self.dispatch(entry["message_id"], created.thread.id, kind, interaction.user)
-            prompt = await inbox.fetch_message(int(entry["prompt_id"]))
-            view = shared_confirm_view(message_id, created.thread.id) if kind == "official" else None
-            await prompt.edit(
-                content=f"Your {kind} submission: {created.thread.jump_url}",
-                view=view,
-            )
-            if kind == "official":
-                await interaction.followup.send(
-                    f"Created your Official post. Use **Confirm play details** in the shared prompt to finish here.",
-                    ephemeral=True,
+                if not await asyncio.to_thread(
+                    update_entry, message_id, {"state": "created", "target_thread_id": str(created.thread.id)},
+                    {"state": "sending", "kind": kind},
+                ):
+                    raise RuntimeError(f"Created thread {created.thread.id} could not be linked to the shared submission.")
+                await self.dispatch(entry["message_id"], created.thread.id, kind, interaction.user)
+                prompt = await inbox.fetch_message(int(entry["prompt_id"]))
+                view = shared_confirm_view(message_id, created.thread.id) if kind == "official" else None
+                await prompt.edit(
+                    content=f"Your {kind} submission: {created.thread.jump_url}",
+                    view=view,
                 )
-            else:
-                await interaction.followup.send(f"Created your Free Play post: {created.thread.jump_url}", ephemeral=True)
-        except Exception as exc:
-            raise RuntimeError("The shared submission may have been created; staff must verify it before retrying.") from exc
+                if kind == "official":
+                    await interaction.followup.send(
+                        f"Created your Official post. Use **Confirm play details** in the shared prompt to finish here.",
+                        ephemeral=True,
+                    )
+                else:
+                    await interaction.followup.send(f"Created your Free Play post: {created.thread.jump_url}", ephemeral=True)
+            except Exception as exc:
+                raise RuntimeError("The shared submission may have been created; staff must verify it before retrying.") from exc
+        finally:
+            close_shared_files(files)
 
     async def route_ballot_free_play(self, message: discord.Message, author: discord.Member, units: float) -> None:
         if self.get_testing():
@@ -443,7 +465,7 @@ class ShareIntake(commands.Cog):
         forum = await self.resolve_channel(FREE_PLAYS_CHANNEL_ID, "FREE_PLAYS_CHANNEL_ID", required=True)
         if not isinstance(forum, discord.ForumChannel) or forum.guild.id != GUILD_ID:
             raise ValueError("The Free Plays forum is unavailable.")
-        files = [await attachment.to_file() for attachment in images]
+        files = await shared_files(images, forum.guild.filesize_limit) if images else []
         try:
             values = {
                 "message_id": str(message.id), "thread_id": str(message.channel.id),
@@ -473,8 +495,7 @@ class ShareIntake(commands.Cog):
                     "The Free Play may have been created; staff must verify it before retrying."
                 ) from exc
         finally:
-            for file in files:
-                file.close()
+            close_shared_files(files)
 
     async def dispatch(self, message_id: str, thread_id: int, kind: str, author: discord.Member) -> None:
         if not self.is_tracked_operator(author):

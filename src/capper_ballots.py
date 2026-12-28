@@ -327,7 +327,7 @@ class CapperBallots(commands.Cog):
             self.store.finish, message.id, "published", official_message_id=str(published.id),
             official_channel_id=str(published.channel.id if isinstance(channel, discord.ForumChannel) else channel.id),
         )
-        if slip and not entry_payout:
+        if (slip or share) and not entry_payout:
             request_sportsbooks(self.bot, published, payload, decision.get("event_starts_at"))
         return payload
 

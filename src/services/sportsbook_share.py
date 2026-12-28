@@ -13,7 +13,9 @@ import httpx
 import requests
 
 from src.services.image_play_service import BallotUnreadable, ImagePlayService
-from src.services.photo_service import accepted_photo, sanitize_photo
+from src.services.photo_service import (
+    MAX_PHOTO_BYTES, MAX_SHARED_PHOTO_BYTES, accepted_photo, sanitize_photo, sanitize_shared_photo,
+)
 from src.services.play_card_service import download_artwork
 
 logger = logging.getLogger("official_play_bot")
@@ -130,14 +132,17 @@ async def slip_image(
         raise ValueError("Submit one slip image per post so responses refer to one exact play.")
     validate_share_image(share, bool(images))
     if images:
-        if not accepted_photo(images[0]):
-            raise ValueError("Upload one static JPEG, PNG, or WebP of at most 10 MB.")
+        limit = MAX_SHARED_PHOTO_BYTES if share else MAX_PHOTO_BYTES
+        if not accepted_photo(images[0], max_bytes=limit):
+            raise ValueError(f"Upload one static JPEG, PNG, or WebP of at most {limit // (1024 * 1024)} MB.")
         data = await images[0].read()
     elif share:
         data = await _preview_image(message, share)
     else:
         raise ValueError("Attach one readable slip image to the opening post.")
-    return await asyncio.to_thread(sanitize_photo, data)
+    if data is None:
+        return None
+    return await asyncio.to_thread(sanitize_shared_photo if share else sanitize_photo, data)
 
 
 async def _preview_image(message: discord.Message, share: SportsbookShare) -> bytes | None:

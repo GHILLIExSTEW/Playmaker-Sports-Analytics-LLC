@@ -140,8 +140,8 @@ def test_approved_ballot_uses_team_identity_rating_and_vote_units(monkeypatch, y
     cog.staff_alert.assert_not_awaited()
 
 
-@pytest.mark.parametrize("shared", [False, True])
-def test_official_forum_creates_one_post_with_card_tail_and_saved_thread(forum_files, shared, monkeypatch):
+@pytest.mark.parametrize(("shared", "slip"), [(False, b"slip"), (True, b"slip"), (True, b"")])
+def test_official_forum_creates_one_post_with_card_tail_and_saved_thread(forum_files, shared, slip, monkeypatch):
     monkeypatch.setattr("src.play_presentation.UNABATED_API_KEY", "test-only")
     cog = make_cog()
     forum = Mock(spec=discord.ForumChannel, id=100, guild=SimpleNamespace(id=123))
@@ -156,12 +156,14 @@ def test_official_forum_creates_one_post_with_card_tail_and_saved_thread(forum_f
     url = "https://sportsbook.draftkings.com/social/post/12345678-1234-4567-89ab-123456789abc?slipAdd"
     asyncio.run(cog.publish_approved(
         message(), {"legs": legs}, {"units": 2, "stars": None, "counts": {}},
-        slip=b"slip", share=sportsbook_share(url) if shared else None,
+        slip=slip, share=sportsbook_share(url) if shared else None,
     ))
     forum.create_thread.assert_awaited_once()
     sent = forum.create_thread.await_args.kwargs
     if shared:
-        cog.bot.dispatch.assert_not_called()
+        cog.bot.dispatch.assert_called_once_with(
+            "sportsbook_lookup", forum.create_thread.return_value.message, 7, legs, None, url,
+        )
         assert sent["name"] == "Wolves +3.5 (+150)"
         button = sent["view"].children[1]
         assert (button.label, button.url, button.style) == ("Open in DraftKings", url, discord.ButtonStyle.link)

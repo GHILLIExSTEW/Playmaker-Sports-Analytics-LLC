@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
@@ -139,12 +140,17 @@ def build_engagement_view(play_id: int, tails: int, *, share: SportsbookShare | 
 def request_sportsbooks(
     bot: commands.Bot, card: discord.Message, play: dict, starts_at: str | None = None,
 ) -> None:
-    if not unabated_keys() or play.get("sportsbook_share") or not play.get("leg_records"):
+    if not unabated_keys() or not play.get("leg_records"):
         return
     if len(play["leg_records"]) != play.get("legs") or any(leg.get("odds") is None for leg in play["leg_records"]):
         return
     # A lookup must never delay publication or turn a successfully recorded pick into a failed review.
-    bot.dispatch("sportsbook_lookup", card, int(play["play_id"]), play["leg_records"], starts_at)
+    args = (card, int(play["play_id"]), play["leg_records"], starts_at)
+    share = play.get("sportsbook_share")
+    if share:
+        bot.dispatch("sportsbook_lookup", *args, share.url)
+    else:
+        bot.dispatch("sportsbook_lookup", *args)
 
 
 def shared_slip_title(payload: dict) -> str:
@@ -241,6 +247,7 @@ class PlayPresentation(commands.Cog):
     @commands.Cog.listener()
     async def on_sportsbook_lookup(
         self, card: discord.Message, play_id: int, legs: list[dict], starts_at: str | None,
+        share_url: str | None = None,
     ) -> None:
         if not unabated_keys() or self.get_testing():
             return
@@ -266,7 +273,9 @@ class PlayPresentation(commands.Cog):
             if self.get_testing() or saved["status"] != "open" or saved.get("message_id") != str(card.id):
                 return
             current = await asyncio.to_thread(self.official.get_play_legs, play_id)
-            if [leg["selection"] for leg in current] != [leg["selection"] for leg in legs]:
+            if [(leg.get("selection"), leg.get("odds"), leg.get("details")) for leg in current] != [
+                (leg.get("selection"), leg.get("odds"), leg.get("details")) for leg in legs
+            ]:
                 return
             # Discord returns only a PartialMessageable when a webhook creates a new forum post.
             channel = await self.resolve_channel(card.channel.id, "sportsbook card", required=True)
@@ -274,8 +283,15 @@ class PlayPresentation(commands.Cog):
             if not has_play_card_image(message, play_id) or not message.embeds:
                 return
             view = discord.ui.View.from_message(message, timeout=None)
-            if (not any(isinstance(item, discord.ui.Button) and item.custom_id == f"pm:tail:{play_id}" for item in view.children)
-                    or any(isinstance(item, discord.ui.Button) and item.url for item in view.children)):
+            links = [item for item in view.children if isinstance(item, discord.ui.Button) and item.url]
+            if not any(isinstance(item, discord.ui.Button) and item.custom_id == f"pm:tail:{play_id}" for item in view.children):
+                return
+            if share_url:
+                if (len(links) != 1 or links[0].url != share_url or len(options) != 1
+                        or options[0].label != "Choose sportsbook"):
+                    return
+                view.remove_item(links[0])
+            elif links:
                 return
             for option in options[:25 - len(view.children)]:
                 view.add_item(discord.ui.Button(label=option.label, style=discord.ButtonStyle.link, url=option.url))
@@ -401,6 +417,9 @@ class PlayPresentation(commands.Cog):
             raise RuntimeError("Check Manage Threads, Manage Webhooks, Send Messages, Attach Files and Embed Links in Free Plays.")
         share = play.get("sportsbook_share")
         title = shared_slip_title(play) if share else thread.name
+        if not share and re.fullmatch(r"\s*(?:\d+(?:\.\d+)?|\.\d+)u\s+shared slip\s*", title, re.IGNORECASE):
+            count = int(play["legs"])
+            title = f"{'Straight Bet' if count == 1 else f'{count}-Leg Parlay'} ({int(play['odds']):+d})"
         tags = thread.applied_tags
         if forum.flags.require_tag and not tags:
             raise ValueError("Free Plays requires a tag on the new post.")
