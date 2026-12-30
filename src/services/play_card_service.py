@@ -56,11 +56,19 @@ def image_bytes(data: bytes) -> bytes:
     return data
 
 
+def is_discord_link_preview(url: str) -> bool:
+    """Discord's proxy for images from other sites, which is where link previews are served from."""
+    parsed = urlparse(url)
+    return (parsed.scheme == "https" and parsed.path.startswith("/external/")
+            and re.fullmatch(r"images-ext-\d+\.discordapp\.net", parsed.netloc) is not None)
+
+
 def download_artwork(url: str) -> bytes:
     parsed = urlparse(url)
     if (
         parsed.scheme != "https" or parsed.username or parsed.password or parsed.port not in {None, 443}
-        or parsed.hostname not in {"media.api-sports.io", "cdn.discordapp.com", "media.discordapp.net"}
+        or not (parsed.hostname in {"media.api-sports.io", "cdn.discordapp.com", "media.discordapp.net"}
+                or is_discord_link_preview(url))
     ):
         raise ValueError("Play-card artwork must use the API-Sports or Discord image CDN.")
     with requests.get(url, stream=True, timeout=(5, 15), allow_redirects=False) as response:

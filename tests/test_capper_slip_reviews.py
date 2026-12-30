@@ -1604,7 +1604,8 @@ def test_shared_ballot_reads_link_from_discord_embed_without_text_or_attachment(
     thread = review_thread()
     thread.name, thread.send = "1.75u MTL@MIN o5.5", AsyncMock(return_value=prompt)
     url = "https://sports.nj.betmgm.com/en/sports?options=123-456-789"
-    preview = "https://media.discordapp.net/external/preview/slip.png"
+    # Discord serves previews of other sites' images from its images-ext hosts.
+    preview = "https://images-ext-1.discordapp.net/external/hash/https/example.org/slip.png"
     thread.embeds = [SimpleNamespace(
         url=url,
         image=SimpleNamespace(url="https://example.org/slip.png", proxy_url=preview),

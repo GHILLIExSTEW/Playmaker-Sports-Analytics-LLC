@@ -16,7 +16,7 @@ from src.services.image_play_service import BallotUnreadable, ImagePlayService
 from src.services.photo_service import (
     MAX_PHOTO_BYTES, MAX_SHARED_PHOTO_BYTES, accepted_photo, sanitize_photo, sanitize_shared_photo,
 )
-from src.services.play_card_service import download_artwork
+from src.services.play_card_service import download_artwork, is_discord_link_preview
 
 logger = logging.getLogger("official_play_bot")
 URL = re.compile(r"""https?://[^\s<>"`]+""", re.IGNORECASE)
@@ -159,7 +159,8 @@ async def _preview_image(message: discord.Message, share: SportsbookShare) -> by
                 continue
             for image in (embed.image, embed.thumbnail):
                 url = image.proxy_url or image.url
-                if not url or not url.startswith(("https://media.discordapp.net/", "https://cdn.discordapp.com/")):
+                if not url or not (url.startswith(("https://media.discordapp.net/", "https://cdn.discordapp.com/"))
+                                   or is_discord_link_preview(url)):
                     continue
                 try:
                     return await asyncio.to_thread(download_artwork, url)
