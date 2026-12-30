@@ -27,6 +27,7 @@ from src.bang_notifications import BangNotifications
 from src.play_channel_cleanup import PlayChannelCleanup
 from src.research_workspace import ResearchWorkspace
 from src.research_chat import ResearchChat
+from src.research_rules import ResearchRules
 from src.config import CAPPER_CHANNEL_ID, FREE_PLAYS_CHANNEL_ID, LEGACY_OFFICIAL_CHANNEL_ID
 from src.play_settlement import PlaySettlement, build_suggestion_view as build_suggestion_view
 from src.play_presentation import (
@@ -100,7 +101,11 @@ class OfficialBot(commands.Bot):
     async def setup_hook(self) -> None:
         await self.add_cog(ErrorAlerts(self, resolve_channel))
         await self.add_cog(ResearchWorkspace(self, staff_alert=send_staff_alert))
-        await self.add_cog(ResearchChat(self, staff_alert=send_staff_alert, roster=tracked_operator_ids))
+        research_chat = ResearchChat(self, staff_alert=send_staff_alert, roster=tracked_operator_ids)
+        research_rules = ResearchRules(research_chat)
+        research_chat.rules_for = research_rules.rules_for
+        await self.add_cog(research_chat)
+        await self.add_cog(research_rules)
         await self.add_cog(MemberStats())
         await self.add_cog(DataModels())
         await self.add_cog(MemberOnboarding())

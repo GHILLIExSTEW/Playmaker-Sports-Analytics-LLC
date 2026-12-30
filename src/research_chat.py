@@ -36,6 +36,8 @@ HISTORY_MESSAGES = 60
 HISTORY_EXCHANGES = 3
 ALERT_EVERY = 3600           # at most one staff alert an hour per problem
 WORKING_REACTION = "🔎"
+RULES_NOT_LOADED = "⚠️ Your rulesets could not be loaded, so this answer does not apply them."
+RULES_NOT_APPLIED = "⚠️ The research desk did not apply your rulesets to this answer."
 EMBED_COLOR = 0x9146BF
 FOOTER = ("Local AI research from {pages} web pages in {seconds}s. It can be wrong: check the sources. "
           "Reply to this message to ask a follow-up.")
@@ -62,6 +64,7 @@ INSTRUCTIONS_TEMPLATE = f"""{INSTRUCTIONS_TITLE.replace("📌 ", "📌 **")}**
 **Timing:** 🔎 means it is working; answers take about 15 to 60 seconds. One question at a time.
 **Accuracy:** answers come from a local AI and can be wrong, so check the linked sources. It gives facts, not picks.
 **History:** messages stay in your thread while it exists. Only a few recent exchanges are sent as context.
+**Rulesets:** upload your own rules as a `.md` file with `/rules add`; use `/rules list` and `/rules remove`.
 
 {INSTRUCTIONS_MARK}"""
 INSTRUCTIONS_PRIVATE = INSTRUCTIONS_TEMPLATE.format(thread_line=PRIVATE_THREAD_LINE)
@@ -142,6 +145,7 @@ class ResearchChat(commands.Cog):
         self.thread_cappers: dict[int, int] = {}  # thread id -> capper id
         self.instructions_id: int | None = None
         self.pending: set[asyncio.Task] = set()
+        self.rules_for = None  # async (thread id) -> rulesets, set when /rules is loaded
 
     # ---------- jobs ----------
 
@@ -373,8 +377,10 @@ class ResearchChat(commands.Cog):
 
     # ---------- questions ----------
 
-    async def ask_desk(self, question: str, history: list[dict]) -> dict:
+    async def ask_desk(self, question: str, history: list[dict], rules: list[dict] | None = None) -> dict:
         payload = {"question": question, "history": history}
+        if rules:
+            payload["rules"] = rules
         if self.http is not None:
             response = await self.http.post(f"{self.desk_url}/ask", json=payload, timeout=DESK_TIMEOUT)
         else:
@@ -466,11 +472,20 @@ class ResearchChat(commands.Cog):
         started = False
         try:
             history = await self.history_for(message)
+            rules, rules_note = [], ""
+            if self.rules_for is not None:
+                try:
+                    rules = await self.rules_for(channel.id)
+                except Exception as exc:
+                    logger.warning("research_rules_unavailable message=%s error=%s", message.id, type(exc).__name__)
+                    rules_note = RULES_NOT_LOADED
+                    await self.alert_staff("research_rules", f"Research rulesets could not be loaded "
+                                                             f"({type(exc).__name__}).")
             async with self.desk_lock:
                 started = True
                 self.waiting -= 1
                 async with channel.typing():
-                    result = await self.ask_desk(question, history)
+                    result = await self.ask_desk(question, history, rules)
         except Exception as exc:
             logger.warning("research_desk_unavailable message=%s error=%s", message.id, type(exc).__name__)
             await self.reply(message, "Research is unavailable right now. Staff have been alerted; try again later.")
@@ -490,6 +505,10 @@ class ResearchChat(commands.Cog):
             await self.reply(message, "I couldn't find web pages that answer that. "
                                       "Try naming the team, player, league or date.")
             return
-        await self.reply(message, embed=answer_embed(result))
+        if rules and result.get("rules_applied") != len(rules):
+            rules_note = RULES_NOT_APPLIED
+            await self.alert_staff("research_rules", "The research desk answered without applying rulesets. "
+                                                     "Deploy the current research_desk.py to CT 116.")
+        await self.reply(message, content=rules_note or None, embed=answer_embed(result))
         logger.info("research_answered message=%s pages=%s seconds=%s", message.id,
                     result.get("pages_read"), result.get("seconds"))

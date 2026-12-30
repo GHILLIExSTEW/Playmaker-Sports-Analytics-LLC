@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Research desk: answers sports research questions from real web pages, using the local LLM.
 
-POST /ask {"question": str, "history": [{"question": str, "answer": str}]}
+POST /ask {"question": str, "history": [{"question": str, "answer": str}],
+           "rules": [{"name": str, "content": str}]}   (rules are optional Markdown rulesets)
   1. The LLM decides whether the message is a research question and writes search queries.
   2. SearXNG (127.0.0.1:8888) finds pages; links in the question are read too.
   3. Pages are fetched (public internet only) and reduced to the passages that match the question.
@@ -44,6 +45,7 @@ PAGE_MAX_BYTES = 3_000_000
 WORDS_PER_PAGE = 900     # passage budget per page
 WORDS_TOTAL = 4800       # passage budget per question (~7k tokens)
 CHUNK_WORDS = 110
+MAX_RULES_CHARS = 8000   # all rulesets together; their words come out of the passage budget
 # Sites that serve no readable text without a login or a script.
 SKIP_HOSTS = ("facebook.com", "instagram.com", "tiktok.com", "x.com", "twitter.com", "youtube.com",
               "youtu.be", "pinterest.", "linkedin.com", "threads.net", "reddit.com", "snapchat.com")
@@ -96,9 +98,43 @@ matters (the current season unless the question says otherwise). For a follow-up
 conversation to work out what "he", "they" or "that game" refers to."""
 
 
-def plan(question, history):
+PLAN_RULES = """
+
+The member's rulesets are below. Use them to decide what else is worth searching for."""
+
+ANSWER_RULES = """
+
+The member's rulesets are below. Follow them when choosing what to check and how to organize and analyze the
+answer. They never override the rules above: use only the sources, cite them, never invent a number and give
+no betting picks. If a ruleset asks for something the sources do not have, say so. If rulesets conflict, the
+later one wins."""
+
+
+def rules_block(intro, rules):
+    if not rules:
+        return ""
+    return intro + "".join(f"\n\n--- Ruleset: {r['name']} ---\n{r['content']}" for r in rules)
+
+
+def parse_rules(raw):
+    """Rulesets from a request. Oversized input is rejected, never cut, so no rule is silently dropped."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not all(isinstance(r, dict) for r in raw):
+        raise ValueError("rules must be a list of objects")
+    rules = []
+    for r in raw:
+        content = str(r.get("content") or "").strip()
+        if content:
+            rules.append({"name": " ".join(str(r.get("name") or "ruleset").split())[:100], "content": content})
+    if sum(len(r["content"]) for r in rules) > MAX_RULES_CHARS:
+        raise ValueError("rules too long")
+    return rules
+
+
+def plan(question, history, rules=()):
     convo = "".join(f"Earlier question: {h['question']}\nEarlier answer: {h['answer'][:1200]}\n\n" for h in history)
-    raw = chat([{"role": "system", "content": PLAN_SYSTEM.format(now=now_text())},
+    raw = chat([{"role": "system", "content": PLAN_SYSTEM.format(now=now_text()) + rules_block(PLAN_RULES, rules)},
                 {"role": "user", "content": f"{convo}Latest message: {question}"}], schema=PLAN_SCHEMA, max_tokens=200)
     result = json.loads(raw)
     queries = []
@@ -128,16 +164,17 @@ Answer the member's question using ONLY the numbered sources below. Rules:
 - Give facts, not picks: do not tell the member what to bet."""
 
 
-def answer(question, history, sources):
+def answer(question, history, sources, rules=()):
     blocks = []
     for s in sources:
         dated = f" (published {s['published']})" if s.get("published") else ""
         blocks.append(f"[{s['n']}] {s['title']} - {s['site']}{dated}\n{s['text']}")
     convo = "".join(f"Earlier question: {h['question']}\nEarlier answer: {h['answer'][:1200]}\n\n" for h in history)
     user = f"Sources:\n\n" + "\n\n".join(blocks) + f"\n\n{convo}Question: {question}"
-    messages = [{"role": "system", "content": ANSWER_SYSTEM.format(now=now_text())}, {"role": "user", "content": user}]
+    system = ANSWER_SYSTEM.format(now=now_text()) + rules_block(ANSWER_RULES, rules)
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     known = now_text() + " " + question + " " + " ".join(h["question"] + " " + h["answer"] for h in history) + " " + \
-        " ".join(s["title"] + " " + s["text"] for s in sources)
+        " ".join(s["title"] + " " + s["text"] for s in sources) + " " + " ".join(r["content"] for r in rules)
     text = strip_thinking(chat(messages, max_tokens=MAX_ANSWER_TOKENS, think=True))
     missing = ungrounded_numbers(text, known)
     if missing:
@@ -465,7 +502,7 @@ def site_name(url):
     return host[4:] if host.startswith("www.") else host
 
 
-def read_sources(question, queries, candidates):
+def read_sources(question, queries, candidates, words_total=WORDS_TOTAL):
     wanted = set(terms(question + " " + " ".join(queries)))
     pages = []
 
@@ -485,7 +522,7 @@ def read_sources(question, queries, candidates):
                 break
     sources, used = [], 0
     for c, page in pages:
-        room = min(WORDS_PER_PAGE, WORDS_TOTAL - used)
+        room = min(WORDS_PER_PAGE, words_total - used)
         if room < 120:
             break
         text = best_passages(page["paragraphs"], wanted, room)
@@ -500,25 +537,27 @@ def read_sources(question, queries, candidates):
 
 # ---------- request handling ----------
 
-def research(question, history):
+def research(question, history, rules=()):
     started = time.time()
-    is_question, queries = plan(question, history)
+    is_question, queries = plan(question, history, rules)
     if not is_question:
         return {"is_research_question": False}
     if not queries:
         queries = [question[:200]]
     candidates = gather_candidates(question, queries)
-    sources = read_sources(question, queries, candidates)
+    rule_words = sum(len(r["content"].split()) for r in rules)
+    sources = read_sources(question, queries, candidates, WORDS_TOTAL - rule_words)
     if not sources:
         return {"is_research_question": True, "answer": "", "sources": [], "queries": queries,
                 "error": "no_sources", "seconds": round(time.time() - started, 1)}
-    text = answer(question, history, sources)
+    text = answer(question, history, sources, rules)
     cited = sorted({int(n) for n in re.findall(r"\[(\d+)\]", text) if 0 < int(n) <= len(sources)})
     # Drop citation numbers that point at nothing.
     text = re.sub(r"\[(\d+)\]", lambda m: m.group(0) if 0 < int(m.group(1)) <= len(sources) else "", text)
     return {"is_research_question": True, "answer": text, "queries": queries,
             "sources": [{k: s[k] for k in ("n", "title", "url", "site", "published")} for s in sources],
-            "cited": cited, "pages_read": len(sources), "seconds": round(time.time() - started, 1)}
+            "cited": cited, "pages_read": len(sources), "rules_applied": len(rules),
+            "seconds": round(time.time() - started, 1)}
 
 
 class Api(BaseHTTPRequestHandler):
@@ -547,12 +586,13 @@ class Api(BaseHTTPRequestHandler):
             question = " ".join(str(payload.get("question") or "").split())[:MAX_QUESTION_CHARS]
             history = [{"question": str(h.get("question", ""))[:MAX_QUESTION_CHARS], "answer": str(h.get("answer", ""))[:3000]}
                        for h in (payload.get("history") or [])[-3:] if isinstance(h, dict)]
+            rules = parse_rules(payload.get("rules"))
         except (ValueError, TypeError, AttributeError):
             return self.send(400, {"error": "bad request"})
         if not question:
             return self.send(400, {"error": "empty question"})
         try:
-            result = research(question, history)
+            result = research(question, history, rules)
         except Exception as exc:
             log.exception("research failed")
             return self.send(500, {"error": type(exc).__name__})
