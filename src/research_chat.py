@@ -32,6 +32,8 @@ logger = logging.getLogger("official_play_bot")
 
 DESK_TIMEOUT = 300           # seconds; a question takes ~20-60 s, longer when others are queued
 MAX_WAITING = 4              # questions waiting for the desk before new ones are turned away
+HISTORY_MESSAGES = 60
+HISTORY_EXCHANGES = 3
 ALERT_EVERY = 3600           # at most one staff alert an hour per problem
 WORKING_REACTION = "🔎"
 EMBED_COLOR = 0x9146BF
@@ -56,10 +58,10 @@ INSTRUCTIONS_TEMPLATE = f"""{INSTRUCTIONS_TITLE.replace("📌 ", "📌 **")}**
 • NFL: Which teams have covered most as underdogs this season?
 • MLB: Biggest free agent signings so far this offseason
 • Any article: paste a link and ask "summarize this"
-**Follow-ups:** reply to the bot's answer, for example "what about on the road?"
+**Follow-ups:** recent questions and answers in this thread provide context; you can also reply to an earlier answer.
 **Timing:** 🔎 means it is working; answers take about 15 to 60 seconds. One question at a time.
 **Accuracy:** answers come from a local AI and can be wrong, so check the linked sources. It gives facts, not picks.
-**History:** messages stay in your thread while it exists. Reply to an answer to give the desk that exchange as context.
+**History:** messages stay in your thread while it exists. Only a few recent exchanges are sent as context.
 
 {INSTRUCTIONS_MARK}"""
 INSTRUCTIONS_PRIVATE = INSTRUCTIONS_TEMPLATE.format(thread_line=PRIVATE_THREAD_LINE)
@@ -382,23 +384,45 @@ class ResearchChat(commands.Cog):
         return response.json()
 
     async def history_for(self, message: discord.Message) -> list[dict]:
-        """The earlier question and answer when the member replies to one of the bot's answers."""
+        """Return recent question-answer pairs from this thread, including an explicitly referenced answer."""
+        if self.bot.user is None:
+            return []
+        messages = [item async for item in message.channel.history(
+            limit=HISTORY_MESSAGES, before=message, oldest_first=False,
+        )]
+        by_id = {item.id: item for item in messages}
+        capper_id = await self.capper_for(message.channel)
+        pairs = []
+        for answer in reversed(messages):
+            if (answer.author.id != self.bot.user.id or not answer.embeds
+                    or not answer.embeds[0].description or not answer.reference
+                    or answer.reference.message_id is None):
+                continue
+            question = by_id.get(answer.reference.message_id)
+            if question is None or (question.author.id != capper_id and not has_role(question.author, WEBSITE_OWNER_ROLE_ID)):
+                continue
+            pairs.append((answer.id, {"question": question.content, "answer": answer.embeds[0].description}))
+
         ref = message.reference
-        if ref is None or ref.message_id is None or self.bot.user is None:
-            return []
-        try:
-            previous = ref.resolved if isinstance(ref.resolved, discord.Message) else \
-                await message.channel.fetch_message(ref.message_id)
-            if previous.author.id != self.bot.user.id or not previous.embeds or not previous.embeds[0].description:
-                return []
-            question = ""
-            if previous.reference and previous.reference.message_id:
-                earlier = previous.reference.resolved if isinstance(previous.reference.resolved, discord.Message) \
-                    else await message.channel.fetch_message(previous.reference.message_id)
-                question = earlier.content
-        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-            return []
-        return [{"question": question, "answer": previous.embeds[0].description}]
+        if ref is not None and ref.message_id is not None and ref.message_id not in {item[0] for item in pairs}:
+            try:
+                previous = by_id.get(ref.message_id) or await message.channel.fetch_message(ref.message_id)
+                if (previous.author.id == self.bot.user.id and previous.embeds and previous.embeds[0].description
+                        and previous.reference and previous.reference.message_id):
+                    earlier = by_id.get(previous.reference.message_id) or await message.channel.fetch_message(
+                        previous.reference.message_id
+                    )
+                    if earlier.author.id == capper_id or has_role(earlier.author, WEBSITE_OWNER_ROLE_ID):
+                        pairs.append((previous.id, {"question": earlier.content, "answer": previous.embeds[0].description}))
+            except discord.NotFound:
+                pass
+        pairs.sort(key=lambda item: item[0])
+        selected = pairs[-HISTORY_EXCHANGES:]
+        if ref is not None and ref.message_id is not None:
+            referenced = next((item for item in pairs if item[0] == ref.message_id), None)
+            if referenced is not None and referenced not in selected:
+                selected = sorted([referenced, *pairs[-(HISTORY_EXCHANGES - 1):]], key=lambda item: item[0])
+        return [pair for _, pair in selected]
 
     async def reply(self, message: discord.Message, content: str | None = None, embed: discord.Embed | None = None):
         await message.reply(content=content, embed=embed, mention_author=False,

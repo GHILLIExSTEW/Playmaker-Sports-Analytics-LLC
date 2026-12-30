@@ -40,8 +40,12 @@ async def typing():
 
 def message(content="Is Drake Maye playing this week?", *, thread_id=THREAD, parent_id=CHANNEL, author_id=CAPPER,
             bot=False, reference=None, roles=()):
+    async def empty_history(**kwargs):
+        if False:
+            yield None
+
     channel = SimpleNamespace(id=thread_id, parent_id=parent_id, owner_id=BOT_ID, typing=typing,
-                              fetch_message=AsyncMock())
+                              fetch_message=AsyncMock(), history=empty_history)
     return SimpleNamespace(
         id=500, content=content, guild=SimpleNamespace(id=123), channel=channel, webhook_id=None,
         author=SimpleNamespace(id=author_id, bot=bot, roles=[SimpleNamespace(id=r) for r in roles]),
@@ -109,8 +113,9 @@ def test_thread_owner_is_read_from_the_opening_message_when_not_cached(monkeypat
     msg = message()
     intro = SimpleNamespace(content=module.thread_intro(SimpleNamespace(id=CAPPER, display_name="Kaleb")))
 
-    async def history(limit=None, oldest_first=None):
-        yield intro
+    async def history(limit=None, oldest_first=None, before=None):
+        if before is None:
+            yield intro
 
     msg.channel.history = history
     asyncio.run(chat.on_message(msg))
@@ -166,8 +171,10 @@ def test_desk_down_replies_and_alerts_staff_once(monkeypatch):
 
 def test_follow_up_sends_earlier_question_and_answer(monkeypatch):
     chat, http, _ = cog(monkeypatch)
-    original = SimpleNamespace(content="Is Drake Maye playing this week?")
+    original = SimpleNamespace(id=500, content="Is Drake Maye playing this week?",
+                               author=SimpleNamespace(id=CAPPER, roles=[]))
     answer = SimpleNamespace(
+        id=600,
         author=SimpleNamespace(id=BOT_ID), embeds=[SimpleNamespace(description="He is expected to sit [1].")],
         reference=SimpleNamespace(message_id=500, resolved=None),
     )
@@ -177,6 +184,55 @@ def test_follow_up_sends_earlier_question_and_answer(monkeypatch):
     asyncio.run(chat.on_message(msg))
     assert http.post.await_args.kwargs["json"]["history"] == [
         {"question": "Is Drake Maye playing this week?", "answer": "He is expected to sit [1]."},
+    ]
+
+
+def test_recent_thread_history_is_bounded_and_excludes_other_members(monkeypatch):
+    chat, http, _ = cog(monkeypatch)
+    msg = message("Latest question")
+    messages = []
+    for number in range(5):
+        question = SimpleNamespace(id=100 + number * 2, content=f"Question {number}",
+                                   author=SimpleNamespace(id=43 if number == 4 else CAPPER, roles=[]))
+        answer = SimpleNamespace(
+            id=101 + number * 2, author=SimpleNamespace(id=BOT_ID),
+            embeds=[SimpleNamespace(description=f"Answer {number}")],
+            reference=SimpleNamespace(message_id=question.id),
+        )
+        messages.extend([answer, question])
+
+    async def history(**kwargs):
+        assert kwargs["before"] is msg and kwargs["limit"] == module.HISTORY_MESSAGES
+        for item in reversed(messages):
+            yield item
+
+    msg.channel.history = history
+    asyncio.run(chat.on_message(msg))
+    assert http.post.await_args.kwargs["json"]["history"] == [
+        {"question": f"Question {number}", "answer": f"Answer {number}"} for number in (1, 2, 3)
+    ]
+
+
+def test_reply_to_older_answer_keeps_it_with_recent_context(monkeypatch):
+    chat, http, _ = cog(monkeypatch)
+    msg = message("Follow up", reference=SimpleNamespace(message_id=101, resolved=None))
+    messages = []
+    for number in range(5):
+        question = SimpleNamespace(id=100 + number * 2, content=f"Question {number}",
+                                   author=SimpleNamespace(id=CAPPER, roles=[]))
+        answer = SimpleNamespace(id=101 + number * 2, author=SimpleNamespace(id=BOT_ID),
+                                 embeds=[SimpleNamespace(description=f"Answer {number}")],
+                                 reference=SimpleNamespace(message_id=question.id))
+        messages.extend([answer, question])
+
+    async def history(**kwargs):
+        for item in reversed(messages):
+            yield item
+
+    msg.channel.history = history
+    asyncio.run(chat.on_message(msg))
+    assert http.post.await_args.kwargs["json"]["history"] == [
+        {"question": f"Question {number}", "answer": f"Answer {number}"} for number in (0, 3, 4)
     ]
 
 
