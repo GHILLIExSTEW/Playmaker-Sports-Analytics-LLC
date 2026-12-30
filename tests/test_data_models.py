@@ -183,24 +183,32 @@ def test_choices_use_eastern_date_and_team_filter():
 def configured(monkeypatch):
     monkeypatch.setattr(ui, "GUILD_ID", 10)
     monkeypatch.setattr(ui, "CONFIRMATION_CHANNEL_ID", 20)
+    monkeypatch.setattr(ui, "RESEARCH_CHANNEL_ID", 40)
     monkeypatch.setattr(ui, "TRACKER_ROLE_ID", 30)
 
 
-def interaction(role=30, user_id=123, channel_id=20, guild_id=10):
+def interaction(role=30, user_id=123, channel_id=20, guild_id=10, parent_id=None):
     member = Mock(spec=discord.Member)
     member.id, member.roles = user_id, [SimpleNamespace(id=role)]
+    channel = Mock(spec=discord.Thread) if parent_id is not None else SimpleNamespace()
+    channel.parent_id = parent_id
+    channel.send = AsyncMock()
     return SimpleNamespace(
         user=member, channel_id=channel_id, guild_id=guild_id,
         response=SimpleNamespace(send_message=AsyncMock(), send_modal=AsyncMock(), defer=AsyncMock(),
                                  edit_message=AsyncMock(), is_done=lambda: False),
         followup=SimpleNamespace(send=AsyncMock()),
-        channel=SimpleNamespace(send=AsyncMock()),
+        channel=channel,
     )
 
 
 @pytest.mark.parametrize("changes,allowed", [
     ({}, True), ({"role": ui.WEBSITE_OWNER_ROLE_ID}, True), ({"role": 999}, False),
     ({"channel_id": 99}, False), ({"guild_id": 99}, False),
+    ({"channel_id": 40}, True), ({"channel_id": 41, "parent_id": 40}, True),
+    ({"channel_id": 41, "parent_id": 99}, False),
+    ({"channel_id": 41, "parent_id": 40, "role": 999}, False),
+    ({"channel_id": 41, "parent_id": 40, "guild_id": 99}, False),
 ])
 def test_command_access_and_no_refresh_before_authorization(configured, changes, allowed):
     async def run():
@@ -218,14 +226,20 @@ def test_command_access_and_no_refresh_before_authorization(configured, changes,
     asyncio.run(run())
 
 
-def test_complete_modal_dropdown_flow_posts_only_in_laboratory(configured):
+def test_model_picker_owner_rechecked_in_research_thread(configured):
+    request = interaction(channel_id=41, parent_id=40, user_id=124)
+    assert ui.access_error(request, user_id=123) == "This model picker belongs to another operator. Start your own /model."
+
+
+@pytest.mark.parametrize("channel", [{}, {"channel_id": 41, "parent_id": 40}])
+def test_complete_modal_dropdown_flow_posts_in_current_channel(configured, channel):
     async def run():
         service = Mock()
         game = matchup()
         service.refresh.return_value = (history() + [game], 2, NOW)
         service.choices.return_value = [game]
         cog = ui.DataModels(service, engine(service))
-        request = interaction()
+        request = interaction(**channel)
         await ui.DataModels.model.callback(cog, request)
         league_view = request.response.send_message.call_args.kwargs["view"]
         select = league_view.children[0]
@@ -416,13 +430,14 @@ def test_model_card_renders_projection_and_insufficient_history():
         assert image.format == "PNG" and image.size == (1200, 800)
 
 
-def test_league_model_posts_one_card_per_game_as_regular_messages(configured):
+@pytest.mark.parametrize("channel", [{}, {"channel_id": 41, "parent_id": 40}])
+def test_league_model_posts_one_card_per_game_as_regular_messages(configured, channel):
     async def run():
         games = [replace(matchup(), id=str(i), start=datetime(2026, 11, 1, 20, i, tzinfo=timezone.utc)) for i in range(12)]
         service = Mock()
         service.cached.return_value = history() + games
         service.choices.return_value = games
-        request = interaction()
+        request = interaction(**channel)
         league = app_commands.Choice(name="NHL", value="hockey:57")
         await ui.DataModels.league_model.callback(ui.DataModels(service, engine(service)), request, league, "2026-11-01")
         service.cached.assert_called_once_with("hockey:57")

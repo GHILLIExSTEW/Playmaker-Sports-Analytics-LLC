@@ -38,7 +38,7 @@
     <table><thead><tr><th>Access</th><th>Available features</th></tr></thead><tbody>
       <tr><td>Public / ROOKIE</td><td>Website settled results, capper directory, public sports scores and schedules, plus the configured free Discord channels. No unsettled premium selections.</td></tr>
       <tr><td>Verified HIGHROLLER paid / eligible trial</td><td>Enrollment is live: one membership with three automatically renewing options: $19.99 every 1 month, $49.99 every 3 months, or $199.99 every 12 months (USD). Every option includes a seven-day free trial for eligible first-time subscribers; switching options does not grant another trial. The full selected interval price bills after the trial and renews at that interval until canceled in Whop. Cancel before the trial ends to avoid the first charge. Three-month and annual prices are not monthly installments. Published current picks, member stats and Member Bet Vault require verified access and enabled features.</td></tr>
-      <tr><td>OPERATOR / Owner</td><td>Team research: website Data Models and NFL Matchup Lab, and Discord <code>/model</code> in Laboratory. Paid/trial membership alone does not unlock these tools. Owner-only <code>/api</code> is a separate cache-refresh tool.</td></tr>
+      <tr><td>OPERATOR / Owner</td><td>Team research: website Data Models and NFL Matchup Lab, and Discord <code>/model</code> in Laboratory or the research desk and its threads. Paid/trial membership alone does not unlock these tools. Owner-only <code>/api</code> is a separate cache-refresh tool.</td></tr>
     </tbody></table>
     <p>Features depend on current verification, configured channels and deployment. An approved Discord research exception can grant complimentary member picks and research/API tools without granting Owner or OPERATOR administration. It still requires provider-verified Discord login and age verification, and does not bypass account ownership or editing permissions. Adults must be 21+ or the higher local legal age. Playmaker provides analysis and tracking, not sportsbook wagering or guaranteed profits.</p>
   </section>
@@ -175,18 +175,18 @@
     <div class="callout">These are experimental estimates, not betting recommendations. Injury, weather and odds feeds can be incomplete; historical weather only covers the last 92 days; odds cannot be backtested. Read sample sizes, update times and the track record.</div>
   </section>
 
-  <section><h2><span>🔬</span>Laboratory /model: fresh league and game data</h2>
-    <p>Current OPERATOR/Owner members run <code>/model</code> only in Laboratory, configured by <code>CONFIRMATION_CHANNEL_ID=1328130555568455710</code>. Paid/trial access alone is not enough.</p>
+  <section><h2><span>🔬</span>Discord /model: fresh league and game data</h2>
+    <p>Current OPERATOR/Owner members run <code>/model</code> in Laboratory (<code>CONFIRMATION_CHANNEL_ID</code>) or the research desk (<code>RESEARCH_CHANNEL_ID</code>) and its threads. Paid/trial access alone is not enough.</p>
     <ol>
       <li>Choose one of the six model leagues from the dropdown.</li>
       <li>In the modal, enter a game date as YYYY-MM-DD in Eastern time and an optional team filter.</li>
       <li>The bot refreshes the selected league's current and prior seasons from API-Sports, follows all reported pages and saves the refreshed games. This spends shared API allowance.</li>
       <li>Choose a game from the paginated dropdown; use Previous/Next for more than 25 choices.</li>
-      <li>Type POST in the confirmation modal. The finished model is posted publicly in Laboratory; the picker remains private.</li>
+      <li>Type POST in the confirmation modal. The finished model is posted in the current channel or thread; the picker remains private.</li>
     </ol>
     <p>The report includes projected scores and win probability, the market comparison (consensus line, model edge, cover and over), inputs (rest, travel, weather, NFL injuries), prior-game samples, the league's backtest track record, provider refresh time and request count. It uses the same ratings model as the website. Snapshot/picker controls expire after three minutes and cannot publish twice. Roles, channel and picker owner are rechecked. If refresh fails, no stale cached model is posted as a success.</p>
     <p><b>/league_model: every game in a league on one date</b></p>
-    <p>Run <code>/league_model</code> in Laboratory, choose the league from the dropdown, then pick a date from the suggestions (yesterday through the next two weeks, Eastern time) or type it as YYYY-MM-DD. The bot uses stored league history and stored model inputs (no API allowance), runs the ratings model and posts one model-card image per game as a regular Laboratory message. Each card shows the projection, market comparison, inputs and track record. Games without enough history show an explicit no-projection card.</p>
+    <p>Run <code>/league_model</code> in Laboratory or the research desk and its threads, choose the league from the dropdown, then pick a date from the suggestions (yesterday through the next two weeks, Eastern time) or type it as YYYY-MM-DD. The bot uses stored league history and stored model inputs (no API allowance), runs the ratings model and posts one model-card image per game in the current channel or thread. Each card shows the projection, market comparison, inputs and track record. Games without enough history show an explicit no-projection card.</p>
   </section>
 
   <section><h2><span>📚</span>Member stats commands: cached versus refreshed</h2>

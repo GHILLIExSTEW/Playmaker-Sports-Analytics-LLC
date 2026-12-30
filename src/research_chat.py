@@ -10,7 +10,7 @@
     (plus the bot; Owners and admins see every private thread); anyone else who gets added is removed.
 - Threads are created for members with TRACKER_ROLE_ID when the role is added, deleted when it is removed or the
   capper leaves, and renamed with the capper. A reconcile every 30 minutes repairs anything missed.
-- Every thread is cleared daily at CLEAR_AT; the thread and its opening message stay.
+- Messages are retained while the thread exists.
 
 Thread ownership lives in each thread's first message ("Research thread for <@id>"), so nothing is stored elsewhere.
 """
@@ -20,14 +20,12 @@ import asyncio
 import logging
 import re
 import time
-from datetime import time as dtime
 
 import discord
 import httpx
 from discord.ext import commands, tasks
 
 from src.config import GUILD_ID, RESEARCH_CHANNEL_ID, RESEARCH_DESK_URL, TRACKER_ROLE_ID
-from src.services.api_sports_multi_service import TRACKER_TIMEZONE
 from src.services.website_capper_service import WEBSITE_OWNER_ROLE_ID
 
 logger = logging.getLogger("official_play_bot")
@@ -35,7 +33,6 @@ logger = logging.getLogger("official_play_bot")
 DESK_TIMEOUT = 300           # seconds; a question takes ~20-60 s, longer when others are queued
 MAX_WAITING = 4              # questions waiting for the desk before new ones are turned away
 ALERT_EVERY = 3600           # at most one staff alert an hour per problem
-CLEAR_AT = dtime(5, 0, tzinfo=TRACKER_TIMEZONE)
 WORKING_REACTION = "🔎"
 EMBED_COLOR = 0x9146BF
 FOOTER = ("Local AI research from {pages} web pages in {seconds}s. It can be wrong: check the sources. "
@@ -62,7 +59,7 @@ INSTRUCTIONS_TEMPLATE = f"""{INSTRUCTIONS_TITLE.replace("📌 ", "📌 **")}**
 **Follow-ups:** reply to the bot's answer, for example "what about on the road?"
 **Timing:** 🔎 means it is working; answers take about 15 to 60 seconds. One question at a time.
 **Accuracy:** answers come from a local AI and can be wrong, so check the linked sources. It gives facts, not picks.
-**Daily reset:** every thread is cleared at 5 AM Eastern. Your thread stays; the messages do not.
+**History:** messages stay in your thread while it exists. Reply to an answer to give the desk that exchange as context.
 
 {INSTRUCTIONS_MARK}"""
 INSTRUCTIONS_PRIVATE = INSTRUCTIONS_TEMPLATE.format(thread_line=PRIVATE_THREAD_LINE)
@@ -78,7 +75,7 @@ def thread_intro(member, private: bool = True) -> str:
     where = "pinned in the channel" if private else f"in **{INSTRUCTIONS_TITLE}**"
     return (f"**{member.display_name}'s research thread**\n"
             f"{seen}Ask research questions here and the bot answers with sourced links. Reply to an answer for a "
-            f"follow-up. Examples are {where}. Cleared daily at 5 AM Eastern.\n"
+            f"follow-up. Examples are {where}. Messages are retained while this thread exists.\n"
             f"-# Research thread for <@{member.id}>")
 
 
@@ -152,15 +149,12 @@ class ResearchChat(commands.Cog):
 
     def cog_unload(self) -> None:
         self.reconcile_loop.cancel()
-        self.daily_clear.cancel()
 
     def start_jobs(self) -> None:
         if not self.channel_id:
             return
         if not self.reconcile_loop.is_running():
             self.reconcile_loop.start()
-        if not self.daily_clear.is_running():
-            self.daily_clear.start()
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
@@ -172,14 +166,6 @@ class ResearchChat(commands.Cog):
 
     @reconcile_loop.before_loop
     async def before_reconcile(self) -> None:
-        await self.bot.wait_until_ready()
-
-    @tasks.loop(time=CLEAR_AT)
-    async def daily_clear(self) -> None:
-        await self.clear_threads()
-
-    @daily_clear.before_loop
-    async def before_daily_clear(self) -> None:
         await self.bot.wait_until_ready()
 
     def schedule_reconcile(self) -> None:
@@ -370,29 +356,6 @@ class ResearchChat(commands.Cog):
                 continue
             await thread.remove_user(discord.Object(id=member_id))
             logger.info("research_thread_member_removed thread=%s member=%s", thread.id, member_id)
-
-    async def clear_threads(self) -> None:
-        """Daily reset: delete every message in the capper threads except each thread's opening message."""
-        async with self.sync_lock:
-            try:
-                channel = await self.get_channel()
-                if channel is None:
-                    return
-                deleted = 0
-                _, owned = await self.scan(channel)
-                for found in owned.values():
-                    for thread, intro in found:
-                        if thread.last_message_id in (None, intro.id):
-                            continue
-                        if thread.archived:
-                            await thread.edit(archived=False)
-                        removed = await thread.purge(limit=None, check=lambda m, keep=intro.id: m.id != keep,
-                                                     reason="Daily research reset")
-                        deleted += len(removed)
-                logger.info("research_threads_cleared messages=%s", deleted)
-            except Exception as exc:
-                logger.exception("research_threads_clear_failed")
-                await self.alert_staff("research_clear", f"The daily research reset failed: `{str(exc)[:1500]}`")
 
     async def capper_for(self, thread) -> int | None:
         if thread.id in self.thread_cappers:

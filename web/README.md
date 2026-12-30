@@ -156,11 +156,12 @@ production rollout. No live provider/licensing approval is claimed here.
 ## Sports Data Models
 
 Discord `/model` is restricted to current OPERATOR/Owner members in the guild's
-Laboratory channel (`CONFIRMATION_CHANNEL_ID`, currently `1328130555568455710`).
+Laboratory channel (`CONFIRMATION_CHANNEL_ID`) or the research desk
+(`RESEARCH_CHANNEL_ID`) and its threads.
 Choose a league dropdown, enter an Eastern-time game date and optional team
 filter in a modal, then choose a game from paginated dropdowns and type `POST`
 in the confirmation modal. Picker messages are private; the finished report
-posts only in Laboratory. Roles, channel, and picker ownership are checked
+posts in the current channel or thread. Roles, channel, and picker ownership are checked
 at every step. Snapshots expire after three minutes and cannot be posted twice.
 
 The command refreshes the selected competition's current and prior seasons
@@ -179,7 +180,7 @@ league from the dropdown and a date from the suggested list (yesterday through
 the next two weeks, Eastern time) or type `YYYY-MM-DD`; Discord has no native
 calendar picker for slash commands. The bot reads stored league history and
 model inputs from Supabase (no API-Sports requests), runs the ratings model, and
-posts one PNG model card per game as a regular Laboratory message (batches of
+posts one PNG model card per game in the current channel or thread (batches of
 10 images). Games without enough history show an explicit no-projection card.
 
 Visit `/models` for ratings-model projections across NFL, NBA, MLB, NHL, NCAA

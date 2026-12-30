@@ -8,7 +8,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from src.config import CONFIRMATION_CHANNEL_ID, GUILD_ID, TRACKER_ROLE_ID
+from src.config import CONFIRMATION_CHANNEL_ID, GUILD_ID, RESEARCH_CHANNEL_ID, TRACKER_ROLE_ID
 from src.services.api_budget_service import ApiBudgetDenied
 from src.services.data_model_service import COMPETITIONS, DataModelService, ModelGame
 from src.services.api_sports_multi_service import TRACKER_TIMEZONE
@@ -25,8 +25,14 @@ DISCORD_FILE_LIMIT = 10
 def access_error(interaction: discord.Interaction, user_id: int | None = None) -> str | None:
     if not GUILD_ID or interaction.guild_id != GUILD_ID:
         return "Models are only available in the configured server."
-    if not CONFIRMATION_CHANNEL_ID or interaction.channel_id != CONFIRMATION_CHANNEL_ID:
-        return "Use model commands in the Laboratory channel configured by CONFIRMATION_CHANNEL_ID."
+    channel = interaction.channel
+    in_laboratory = bool(CONFIRMATION_CHANNEL_ID and interaction.channel_id == CONFIRMATION_CHANNEL_ID)
+    in_research = bool(RESEARCH_CHANNEL_ID and (
+        interaction.channel_id == RESEARCH_CHANNEL_ID
+        or (isinstance(channel, discord.Thread) and channel.parent_id == RESEARCH_CHANNEL_ID)
+    ))
+    if not (in_laboratory or in_research):
+        return "Use model commands in Laboratory or the research desk and its threads."
     if user_id is not None and interaction.user.id != user_id:
         return "This model picker belongs to another operator. Start your own /model."
     if not isinstance(interaction.user, discord.Member) or not any(
@@ -233,7 +239,7 @@ class GameView(ModelView):
         self.update_select()
 
     def content(self) -> str:
-        return f"Fresh {COMPETITIONS[self.competition][0]} games - page {self.page + 1}/{(len(self.choices) + 24) // 25}. Select a game, then confirm posting in Laboratory. {self.used} API requests used."
+        return f"Fresh {COMPETITIONS[self.competition][0]} games - page {self.page + 1}/{(len(self.choices) + 24) // 25}. Select a game, then confirm posting here. {self.used} API requests used."
 
     def update_select(self):
         for child in list(self.children):
@@ -256,7 +262,7 @@ class GameView(ModelView):
         await interaction.response.edit_message(content=self.content(), view=self)
 
 
-class PublishModelModal(ModelModal, title="Post model in Laboratory"):
+class PublishModelModal(ModelModal, title="Post model here"):
     def __init__(self, picker: GameView, game: ModelGame):
         super().__init__(timeout=180)
         self.picker, self.game = picker, game
@@ -278,17 +284,17 @@ class PublishModelModal(ModelModal, title="Post model in Laboratory"):
         self.picker.published = True
         try:
             if interaction.channel is None:
-                raise RuntimeError("Laboratory channel is unavailable.")
+                raise RuntimeError("Model channel is unavailable.")
             await interaction.channel.send(
                 embed=model_embed(self.picker.competition, self.game, self.picker.run.projections.get(self.game.id),
                                   self.picker.run.backtest, self.picker.used, self.picker.refreshed),
                 allowed_mentions=discord.AllowedMentions.none(),
             )
             self.picker.stop()
-            await interaction.followup.send("Model posted in Laboratory.", ephemeral=True)
+            await interaction.followup.send("Model posted here.", ephemeral=True)
         except Exception:
             logger.exception("data_model_publish_failed user=%s game=%s", interaction.user.id, self.game.id)
-            await interaction.followup.send("Model could not be confirmed as posted. Check Laboratory before retrying /model.", ephemeral=True)
+            await interaction.followup.send("Model could not be confirmed as posted. Check this channel before retrying /model.", ephemeral=True)
 
 
 class DataModels(commands.Cog):
@@ -297,7 +303,7 @@ class DataModels(commands.Cog):
         self.projections = projections or model_projection_service
         self.refresh_lock = asyncio.Lock()
 
-    @app_commands.command(name="model", description="Laboratory: live league/game ratings model for OPERATOR or Owner")
+    @app_commands.command(name="model", description="Laboratory or research: live game ratings for OPERATOR or Owner")
     @app_commands.guild_only()
     async def model(self, interaction: discord.Interaction):
         error = access_error(interaction)
@@ -311,7 +317,7 @@ class DataModels(commands.Cog):
             view=view, ephemeral=True,
         )
 
-    @app_commands.command(name="league_model", description="Laboratory: post model cards for every game in a league on a date")
+    @app_commands.command(name="league_model", description="Laboratory or research: post model cards for a league and date")
     @app_commands.guild_only()
     @app_commands.describe(league="League to model", day="Game date (Eastern). Pick a suggestion or type YYYY-MM-DD")
     @app_commands.rename(day="date")
@@ -346,7 +352,7 @@ class DataModels(commands.Cog):
                 lambda: [render_model_card(name, game, run.projections.get(game.id), run.backtest) for game in matchups]
             )
             if interaction.channel is None:
-                raise RuntimeError("Laboratory channel is unavailable.")
+                raise RuntimeError("Model channel is unavailable.")
             heading = f"**{safe(name)} ratings models · {selected:%a, %b} {selected.day}, {selected.year} (ET)** · {len(matchups)} games"
             for offset in range(0, len(cards), DISCORD_FILE_LIMIT):
                 files = [
@@ -360,9 +366,9 @@ class DataModels(commands.Cog):
             await interaction.followup.send(f"Posted {len(cards)} {name} model cards.", ephemeral=True)
         except Exception:
             logger.exception("league_model_failed league=%s day=%s user=%s", league.value, selected, interaction.user.id)
-            await interaction.followup.send("League models could not be posted. Check Laboratory before retrying.", ephemeral=True)
+            await interaction.followup.send("League models could not be posted. Check this channel before retrying.", ephemeral=True)
 
-    @app_commands.command(name="injuries", description="Laboratory: injury points the NFL model applies to each team's next game")
+    @app_commands.command(name="injuries", description="Laboratory or research: NFL model injury points for each team")
     @app_commands.guild_only()
     async def injuries(self, interaction: discord.Interaction):
         error = access_error(interaction)
@@ -374,7 +380,7 @@ class DataModels(commands.Cog):
             run = await asyncio.to_thread(self.projections.project, "nfl")
             embed = injury_embed("nfl", run)
             if interaction.channel is None:
-                raise RuntimeError("Laboratory channel is unavailable.")
+                raise RuntimeError("Model channel is unavailable.")
             await interaction.channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
             await interaction.followup.send("Posted the NFL injury table.", ephemeral=True)
         except Exception:

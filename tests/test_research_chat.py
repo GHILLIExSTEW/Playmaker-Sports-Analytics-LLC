@@ -435,17 +435,15 @@ def test_role_change_triggers_a_reconcile(monkeypatch):
     assert len(calls) == 2
 
 
-def test_daily_clear_empties_capper_threads_but_keeps_opening_messages(monkeypatch):
+def test_reconcile_preserves_existing_research_messages(monkeypatch):
     busy = capper_thread(2000, 42, "Kaleb", last_message_id=2500, archived=True)
-    quiet = capper_thread(2100, 43, "Rob")
-    channel = FakeChannel([busy, quiet], pins=[instructions_pin()])
-    chat, _ = channel_cog(monkeypatch, channel, set())
-    asyncio.run(chat.clear_threads())
-    busy.edit.assert_awaited_once_with(archived=False)
-    busy.purge.assert_awaited_once()
-    check = busy.purge.await_args.kwargs["check"]
-    assert check(SimpleNamespace(id=2500)) and not check(SimpleNamespace(id=busy.intro.id))
-    quiet.purge.assert_not_awaited()
+    channel = FakeChannel([busy], members=[member(42, "Kaleb")], pins=[instructions_pin()])
+    chat, _ = channel_cog(monkeypatch, channel, {42})
+    asyncio.run(chat.reconcile())
+    busy.purge.assert_not_awaited()
+    assert not hasattr(chat, "daily_clear")
+    assert "Daily reset" not in module.INSTRUCTIONS_PRIVATE
+    assert "Cleared daily" not in busy.intro.content
 
 
 # ---------- forum mode ----------
@@ -539,10 +537,10 @@ def test_switching_to_a_forum_rewrites_private_wording_in_existing_posts(monkeyp
     assert post.intro.content == module.thread_intro(member(42, "Kaleb"), False)
 
 
-def test_forum_daily_clear_keeps_each_opening_post(monkeypatch):
+def test_forum_reconcile_preserves_existing_research_messages(monkeypatch):
     busy = forum_post(2000, 42, "Kaleb", last_message_id=2500)
-    forum = FakeForum([busy])
-    chat, _ = forum_cog(monkeypatch, forum, set())
-    asyncio.run(chat.clear_threads())
-    check = busy.purge.await_args.kwargs["check"]
-    assert check(SimpleNamespace(id=2500)) and not check(SimpleNamespace(id=2000))
+    forum = FakeForum([busy], members=[member(42, "Kaleb")])
+    chat, _ = forum_cog(monkeypatch, forum, {42})
+    asyncio.run(chat.reconcile())
+    busy.purge.assert_not_awaited()
+    assert "Daily reset" not in module.INSTRUCTIONS_FORUM

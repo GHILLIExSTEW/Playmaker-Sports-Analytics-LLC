@@ -223,7 +223,7 @@ def test_setup_registers_model_in_guild_command_sync(monkeypatch):
             command = bot.tree.get_command("model", guild=discord.Object(id=10))
             assert command is not None
             assert command.guild_only is True
-            assert command.description.startswith("Laboratory:")
+            assert "research" in command.description
             bot.tree.sync.assert_awaited_once()
         finally:
             await bot.close()
