@@ -380,6 +380,7 @@ class CapperSlipReviews(commands.Cog):
         self.checked_forum = CheckedForum(resolve_channel, CAPPER_BALLOT_CHANNEL_ID, "CAPPER_BALLOT_CHANNEL_ID", records=False)
         self.notice_thread_id: int | None = None
         self.submission_notice_ready = False
+        self.pin_slot_alerted = False
 
     def review_lock(self, message_id: int) -> asyncio.Lock:
         return self.review_locks.setdefault(message_id, asyncio.Lock())
@@ -638,7 +639,20 @@ class CapperSlipReviews(commands.Cog):
         if message.content != SUBMISSION_NOTICE:
             await message.edit(content=SUBMISSION_NOTICE, allowed_mentions=discord.AllowedMentions.none())
         if not thread.flags.pinned:
-            await thread.edit(pinned=True, reason="Keep privacy and submission rules visible before upload")
+            try:
+                await thread.edit(pinned=True, reason="Keep privacy and submission rules visible before upload")
+            except discord.HTTPException as exc:
+                # The forum's single pin slot is taken; that must not pause slip intake.
+                if exc.code != 30047:
+                    raise
+                logger.warning("capper_notice_pin_slot_taken forum=%s thread=%s", forum.id, thread.id)
+                if not self.pin_slot_alerted:
+                    self.pin_slot_alerted = True
+                    await self.publisher.staff_alert(
+                        "capper_notice_pin",
+                        f"Slip intake is running, but READ FIRST is not pinned. Unpin the other post in "
+                        f"<#{forum.id}> and the bot will pin <#{thread.id}>.",
+                    )
         if not any(str(reaction.emoji) == ACKNOWLEDGEMENT_EMOJI and reaction.me for reaction in message.reactions):
             await retry_discord(message.add_reaction, ACKNOWLEDGEMENT_EMOJI)
         self.notice_thread_id = thread.id

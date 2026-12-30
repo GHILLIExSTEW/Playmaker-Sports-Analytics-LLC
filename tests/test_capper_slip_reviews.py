@@ -1897,7 +1897,7 @@ def test_deleted_notice_is_replaced_once_and_earlier_slips_wait_for_new_handshak
         missing = discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), {"code": 10003, "message": "Unknown Channel"})
         error = RuntimeError("submission notice=400 is not reachable")
         error.__cause__ = missing
-        cog.publisher.resolve_channel.side_effect = [error, replacement, replacement, replacement, replacement]
+        cog.publisher.resolve_channel.side_effect = [error] + [replacement] * 6
         replacement.owner_id = cog.bot.user.id
         replacement.flags = SimpleNamespace(pinned=False)
         notice = SimpleNamespace(id=replacement.id, author=cog.bot.user, content=module.SUBMISSION_NOTICE,
@@ -1928,6 +1928,19 @@ def test_deleted_notice_is_replaced_once_and_earlier_slips_wait_for_new_handshak
         await cog.ensure_submission_notice()
         forum.create_thread.assert_awaited_once()
         assert cog.notice_thread_id == 700
+
+        # Another post holding the forum's only pin slot must not pause intake, and alerts staff once.
+        replacement.flags.pinned = False
+        replacement.edit.side_effect = discord.HTTPException(
+            SimpleNamespace(status=400, reason="Bad Request"), {"code": 30047, "message": "Maximum pinned"})
+        cog.publisher.staff_alert.reset_mock()
+        await cog.scan_slips.coro(cog)
+        await cog.scan_slips.coro(cog)
+        assert cog.submission_notice_ready
+        cog.publisher.staff_alert.assert_awaited_once()
+        assert cog.publisher.staff_alert.await_args.args[0] == "capper_notice_pin"
+        cog.publisher.staff_alert.reset_mock()
+        replacement.flags.pinned = True
 
         del cog.has_submission_acknowledgement
         source, image = slip_source(slip)
