@@ -26,6 +26,7 @@ import httpx
 from discord.ext import commands, tasks
 
 from src.config import GUILD_ID, RESEARCH_CHANNEL_ID, RESEARCH_DESK_URL, TRACKER_ROLE_ID
+from src.services.research_memory_service import ResearchMemoryService
 from src.services.website_capper_service import WEBSITE_OWNER_ROLE_ID
 
 logger = logging.getLogger("official_play_bot")
@@ -62,9 +63,11 @@ INSTRUCTIONS_TEMPLATE = f"""{INSTRUCTIONS_TITLE.replace("📌 ", "📌 **")}**
 • Any article: paste a link and ask "summarize this"
 **Follow-ups:** recent questions and answers in this thread provide context; you can also reply to an earlier answer.
 **Timing:** 🔎 means it is working; answers take about 15 to 60 seconds. One question at a time.
-**Accuracy:** answers come from a local AI and can be wrong, so check the linked sources. It gives facts, not picks.
+**Accuracy:** answers and suggestions come from a local AI and can be wrong; check the linked sources.
 **History:** messages stay in your thread while it exists. Only a few recent exchanges are sent as context.
 **Rulesets:** upload your own rules as a `.md` file with `/rules add`; use `/rules list` and `/rules remove`.
+**Memory:** `/memory enable` opts in to suggestions; `/memory list` reviews them privately and `/memory approve` saves one.
+Use `/memory edit`, `/memory remove`, `/memory clear`, or `/memory disable` to manage them. Memory can influence answers visible to others with access to this thread.
 
 {INSTRUCTIONS_MARK}"""
 INSTRUCTIONS_PRIVATE = INSTRUCTIONS_TEMPLATE.format(thread_line=PRIVATE_THREAD_LINE)
@@ -146,6 +149,7 @@ class ResearchChat(commands.Cog):
         self.instructions_id: int | None = None
         self.pending: set[asyncio.Task] = set()
         self.rules_for = None  # async (thread id) -> rulesets, set when /rules is loaded
+        self.memory = ResearchMemoryService()
 
     # ---------- jobs ----------
 
@@ -377,10 +381,15 @@ class ResearchChat(commands.Cog):
 
     # ---------- questions ----------
 
-    async def ask_desk(self, question: str, history: list[dict], rules: list[dict] | None = None) -> dict:
+    async def ask_desk(self, question: str, history: list[dict], rules: list[dict] | None = None,
+                       memories: list[str] | None = None, suggest_memory: bool = False) -> dict:
         payload = {"question": question, "history": history}
         if rules:
             payload["rules"] = rules
+        if memories:
+            payload["memories"] = memories
+        if suggest_memory:
+            payload["suggest_memory"] = True
         if self.http is not None:
             response = await self.http.post(f"{self.desk_url}/ask", json=payload, timeout=DESK_TIMEOUT)
         else:
@@ -473,6 +482,11 @@ class ResearchChat(commands.Cog):
         try:
             history = await self.history_for(message)
             rules, rules_note = [], ""
+            memory_row = None
+            if message.author.id == capper_id:
+                memory_row = await asyncio.to_thread(self.memory.get, channel.id, capper_id)
+            memory_enabled = bool(memory_row and memory_row["enabled"])
+            memories = [item["content"] for item in memory_row["memories"]] if memory_enabled else []
             if self.rules_for is not None:
                 try:
                     rules = await self.rules_for(channel.id)
@@ -485,7 +499,7 @@ class ResearchChat(commands.Cog):
                 started = True
                 self.waiting -= 1
                 async with channel.typing():
-                    result = await self.ask_desk(question, history, rules)
+                    result = await self.ask_desk(question, history, rules, memories, memory_enabled)
         except Exception as exc:
             logger.warning("research_desk_unavailable message=%s error=%s", message.id, type(exc).__name__)
             await self.reply(message, "Research is unavailable right now. Staff have been alerted; try again later.")
@@ -497,18 +511,47 @@ class ResearchChat(commands.Cog):
                 self.waiting -= 1
             self.busy_users.discard(message.author.id)
             await self.react(message, False)
-        if not result.get("is_research_question"):
+        memory_note = ""
+        if memory_enabled:
+            try:
+                latest_memory = await asyncio.to_thread(self.memory.get, channel.id, capper_id)
+            except Exception as exc:
+                await self.reply(message, "I couldn't verify your memory settings. Please try again.")
+                await self.alert_staff("research_memory", f"Memory settings could not be verified "
+                                                          f"({type(exc).__name__}).")
+                return
+            if not latest_memory or latest_memory["version"] != memory_row["version"]:
+                await self.reply(message, "Your memory changed while I was answering. Please ask again.")
+                return
+            if result.get("memory_error") or "memory_suggestion" not in result:
+                memory_note = "Memory suggestions are unavailable right now."
+                await self.alert_staff("research_memory", "Memory suggestion failed or research desk is outdated.")
+            elif result["memory_suggestion"]:
+                try:
+                    if await asyncio.to_thread(self.memory.propose, memory_row, result["memory_suggestion"]):
+                        memory_note = "A memory suggestion is ready to review privately with `/memory list`."
+                except Exception as exc:
+                    logger.warning("research_memory_suggestion_save_failed message=%s error=%s",
+                                   message.id, type(exc).__name__)
+                    memory_note = "The memory suggestion could not be saved; check `/memory list`."
+                    await self.alert_staff("research_memory", f"A memory suggestion could not be saved "
+                                                              f"({type(exc).__name__}).")
+            if memories and result.get("memories_applied") != len(memories) and result.get("answer"):
+                memory_note += " Your saved memories were not applied to this answer."
+                await self.alert_staff("research_memory", "The research desk did not apply saved memories.")
+        if not result.get("is_research_question") and not result.get("answer"):
             # Each thread belongs to one capper, so there is no chatter to stay out of: say what the desk does.
             await self.reply(message, NOT_A_QUESTION)
             return
         if not result.get("answer"):
-            await self.reply(message, "I couldn't find web pages that answer that. "
-                                      "Try naming the team, player, league or date.")
+            notice = "I couldn't find web pages that answer that. Try naming the team, player, league or date."
+            await self.reply(message, "\n".join(filter(None, (notice, memory_note))))
             return
         if rules and result.get("rules_applied") != len(rules):
             rules_note = RULES_NOT_APPLIED
             await self.alert_staff("research_rules", "The research desk answered without applying rulesets. "
                                                      "Deploy the current research_desk.py to CT 116.")
-        await self.reply(message, content=rules_note or None, embed=answer_embed(result))
+        await self.reply(message, content="\n".join(note for note in (rules_note, memory_note) if note) or None,
+                         embed=answer_embed(result))
         logger.info("research_answered message=%s pages=%s seconds=%s", message.id,
                     result.get("pages_read"), result.get("seconds"))

@@ -27,6 +27,7 @@ from src.bang_notifications import BangNotifications
 from src.play_channel_cleanup import PlayChannelCleanup
 from src.research_workspace import ResearchWorkspace
 from src.research_chat import ResearchChat
+from src.research_memory import ResearchMemory
 from src.research_rules import ResearchRules
 from src.config import CAPPER_CHANNEL_ID, FREE_PLAYS_CHANNEL_ID, LEGACY_OFFICIAL_CHANNEL_ID
 from src.play_settlement import PlaySettlement, build_suggestion_view as build_suggestion_view
@@ -106,6 +107,7 @@ class OfficialBot(commands.Bot):
         research_chat.rules_for = research_rules.rules_for
         await self.add_cog(research_chat)
         await self.add_cog(research_rules)
+        await self.add_cog(ResearchMemory(research_chat, research_chat.memory))
         await self.add_cog(MemberStats())
         await self.add_cog(DataModels())
         await self.add_cog(MemberOnboarding())

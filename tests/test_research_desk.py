@@ -43,3 +43,38 @@ def test_oversized_or_malformed_rules_are_rejected_not_cut():
     with pytest.raises(ValueError):
         desk.parse_rules("always do this")
     assert desk.parse_rules(None) == []
+
+
+def test_research_uses_approved_memory_and_requests_suggestion_only_when_enabled(monkeypatch):
+    calls = []
+
+    def chat(messages, schema=None, **kwargs):
+        calls.append(messages)
+        if schema and "is_research_question" in schema["properties"]:
+            return '{"is_research_question": true, "queries": ["oilers goalie"]}'
+        if schema:
+            return '{"suggestion": "Prefers hockey research."}'
+        return "The source reports a starter [1]."
+
+    monkeypatch.setattr(desk, "chat", chat)
+    monkeypatch.setattr(desk, "gather_candidates", lambda *args: [])
+    monkeypatch.setattr(desk, "read_sources", lambda *args: [
+        {"n": 1, "title": "Goalies", "url": "https://example.com", "site": "example.com",
+         "published": "", "text": "A starter is reported."}])
+    result = desk.research("Who starts?", [], memories=["Prefers concise summaries."], suggest=True)
+    assert result["memory_suggestion"] == "Prefers hockey research."
+    assert result["memories_applied"] == 1
+    assert "Prefers concise summaries." in calls[0][0]["content"]
+    assert "Prefers concise summaries." in calls[1][0]["content"]
+    assert len(calls) == 3
+
+
+def test_non_research_message_gets_a_conversational_answer(monkeypatch):
+    def chat(messages, schema=None, **kwargs):
+        if schema:
+            return '{"is_research_question": false, "queries": []}'
+        return "Hello! What would you like to research?"
+    monkeypatch.setattr(desk, "chat", chat)
+    result = desk.research("Hello", [])
+    assert result["answer"].startswith("Hello!")
+    assert not result["is_research_question"]

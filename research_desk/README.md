@@ -14,3 +14,11 @@ pct exec 116 -- systemctl is-active research-desk
 ```
 
 A bot restart does not update this service.
+
+Apply the research memory migration before deploying the bot. Memory is off by default; only the thread owner can
+enable it or review, approve, edit, remove, and clear suggestions with `/memory`. Suggestions are stored for review
+and only approved memories reach the desk. Disabling memory removes pending suggestions and stops use of saved items;
+clearing removes both. A thread's owner should consider who can see answers in that thread. The model is not retrained.
+
+`playmaker_research_rules.md` is the proposed shared ruleset. An Owner can publish it with `/rules add` and
+`share: True` after checking the shared 4,000-character limit.

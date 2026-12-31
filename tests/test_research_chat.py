@@ -68,6 +68,7 @@ def cog(monkeypatch, result=None, error=None, roster=None):
     alert = AsyncMock()
     chat = module.ResearchChat(bot, staff_alert=alert, roster=roster, desk_url="http://desk:8089/", http=http,
                                channel_id=CHANNEL)
+    chat.memory = SimpleNamespace(get=Mock(return_value=None), propose=Mock())
     chat.thread_cappers[THREAD] = CAPPER
     return chat, http, alert
 
