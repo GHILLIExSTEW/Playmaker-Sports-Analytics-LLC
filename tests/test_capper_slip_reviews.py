@@ -1885,6 +1885,27 @@ def test_registered_review_is_not_deleted_when_acknowledgement_is_removed(monkey
     asyncio.run(check())
 
 
+def test_share_inbox_is_unpinned_so_read_first_can_be_pinned(monkeypatch):
+    async def check():
+        cog, _, _ = make_cog(monkeypatch)
+        forum, notice, inbox = forum_channel(), review_thread(700), review_thread(800)
+        inbox.owner_id = cog.bot.user.id
+        inbox.flags = SimpleNamespace(pinned=True)
+        monkeypatch.setattr(module.supabase_service, "select",
+                            Mock(return_value=SimpleNamespace(data=[{"thread_id": "800"}])))
+        cog.publisher.resolve_channel.side_effect = None
+        cog.publisher.resolve_channel.return_value = inbox
+        full = discord.HTTPException(SimpleNamespace(status=400, reason="Bad Request"), {"code": 30047})
+        notice.edit.side_effect = [full, None]
+
+        await cog.pin_submission_notice(forum, notice)
+
+        assert inbox.edit.await_args.kwargs["pinned"] is False
+        assert notice.edit.await_count == 2
+        cog.publisher.staff_alert.assert_not_awaited()
+    asyncio.run(check())
+
+
 def test_deleted_notice_is_replaced_once_and_earlier_slips_wait_for_new_handshake(monkeypatch):
     async def check():
         cog, _, prompt = make_cog(monkeypatch)
@@ -1897,7 +1918,7 @@ def test_deleted_notice_is_replaced_once_and_earlier_slips_wait_for_new_handshak
         missing = discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), {"code": 10003, "message": "Unknown Channel"})
         error = RuntimeError("submission notice=400 is not reachable")
         error.__cause__ = missing
-        cog.publisher.resolve_channel.side_effect = [error] + [replacement] * 6
+        cog.publisher.resolve_channel.side_effect = [error] + [replacement] * 10
         replacement.owner_id = cog.bot.user.id
         replacement.flags = SimpleNamespace(pinned=False)
         notice = SimpleNamespace(id=replacement.id, author=cog.bot.user, content=module.SUBMISSION_NOTICE,

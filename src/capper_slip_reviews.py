@@ -593,6 +593,43 @@ class CapperSlipReviews(commands.Cog):
             raise
         return thread, message
 
+    async def unpin_share_inbox(self, forum: discord.ForumChannel) -> bool:
+        """Free the forum's single pin slot when SHARE SLIPS HERE is holding it."""
+        rows = await asyncio.to_thread(
+            supabase_service.select, "capper_share_inboxes", "*", {"forum_id": str(forum.id)},
+        )
+        saved = (rows.data or [None])[0]
+        if not saved or saved["thread_id"] == "sending":
+            return False
+        inbox = await self.publisher.resolve_channel(int(saved["thread_id"]), "shared slip inbox", required=True)
+        if inbox.parent_id != forum.id or inbox.owner_id != self.bot.user.id or not inbox.flags.pinned:
+            return False
+        await inbox.edit(archived=False, pinned=False, reason="READ FIRST uses the forum's only pin")
+        return True
+
+    async def pin_submission_notice(self, forum: discord.ForumChannel, thread: discord.Thread) -> None:
+        reason = "Keep privacy and submission rules visible before upload"
+        try:
+            try:
+                await thread.edit(pinned=True, reason=reason)
+            except discord.HTTPException as exc:
+                if exc.code != 30047 or not await self.unpin_share_inbox(forum):
+                    raise
+                await thread.edit(pinned=True, reason=reason)
+        except (discord.HTTPException, RuntimeError) as exc:
+            # A taken pin slot must not pause slip intake.
+            cause = exc.__cause__ if isinstance(exc, RuntimeError) else exc
+            if not isinstance(cause, discord.HTTPException):
+                raise
+            logger.warning("capper_notice_pin_failed forum=%s thread=%s error=%s", forum.id, thread.id, cause)
+            if not self.pin_slot_alerted:
+                self.pin_slot_alerted = True
+                await self.publisher.staff_alert(
+                    "capper_notice_pin",
+                    f"Slip intake is running, but READ FIRST is not pinned. Unpin any other post in "
+                    f"<#{forum.id}> and the bot will pin <#{thread.id}>.",
+                )
+
     async def ensure_submission_notice(self) -> None:
         forum = await self.channel()
         if not isinstance(forum, discord.ForumChannel):
@@ -639,20 +676,7 @@ class CapperSlipReviews(commands.Cog):
         if message.content != SUBMISSION_NOTICE:
             await message.edit(content=SUBMISSION_NOTICE, allowed_mentions=discord.AllowedMentions.none())
         if not thread.flags.pinned:
-            try:
-                await thread.edit(pinned=True, reason="Keep privacy and submission rules visible before upload")
-            except discord.HTTPException as exc:
-                # The forum's single pin slot is taken; that must not pause slip intake.
-                if exc.code != 30047:
-                    raise
-                logger.warning("capper_notice_pin_slot_taken forum=%s thread=%s", forum.id, thread.id)
-                if not self.pin_slot_alerted:
-                    self.pin_slot_alerted = True
-                    await self.publisher.staff_alert(
-                        "capper_notice_pin",
-                        f"Slip intake is running, but READ FIRST is not pinned. Unpin the other post in "
-                        f"<#{forum.id}> and the bot will pin <#{thread.id}>.",
-                    )
+            await self.pin_submission_notice(forum, thread)
         if not any(str(reaction.emoji) == ACKNOWLEDGEMENT_EMOJI and reaction.me for reaction in message.reactions):
             await retry_discord(message.add_reaction, ACKNOWLEDGEMENT_EMOJI)
         self.notice_thread_id = thread.id
