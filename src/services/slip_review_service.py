@@ -159,7 +159,8 @@ def confirmed_legs(text: str, previous: list[dict], *, allow_missing_odds: bool 
                 raise ValueError(f"Add valid odds for '{selection.strip()}' after the | (for example -110 or +150).") from None
             if normalized == 0:
                 raise ValueError(f"Add valid odds for '{selection.strip()}' after the | (for example -110 or +150).")
-        old = next((leg for leg in previous if leg["selection"] == selection.strip() and leg["odds"] == normalized), {})
+        # A corrected price is still the same bet, so keep its game details (used for artwork and grading).
+        old = next((leg for leg in previous if leg["selection"] == selection.strip()), {})
         legs.append({**old, "selection": selection.strip(), "odds": normalized})
     if not 1 <= len(legs) <= 10:
         raise ValueError("Confirm 1-10 legs.")

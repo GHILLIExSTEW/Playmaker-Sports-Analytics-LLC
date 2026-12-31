@@ -201,6 +201,7 @@ def test_review_time_normalizes_postgres_fractions_for_python310(monkeypatch, fr
 def test_confirmed_legs_preserve_only_matching_metadata():
     previous = [{"selection": "Wolves ML", "odds": 100, "home_name": "Minnesota"}]
     assert confirmed_legs("Wolves ML | +100", previous) == previous
+    assert confirmed_legs("Wolves ML | -120", previous) == [{**previous[0], "odds": -120}]
     assert confirmed_legs("Other ML | -110", previous) == [{"selection": "Other ML", "odds": -110}]
     for text in ["", "Wolves ML", "Wolves ML | nope", "Wolves ML | 0"]:
         with pytest.raises(ValueError):
