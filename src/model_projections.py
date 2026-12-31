@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from collections.abc import Awaitable, Callable
 from datetime import datetime, time, timedelta, timezone
 
@@ -66,8 +67,10 @@ class ModelProjections(commands.Cog):
         if job in self.alerted and now - self.alerted[job] < ALERT_INTERVAL:
             return
         self.alerted[job] = now
+        error = sys.exc_info()[1]
+        reason = f" ({type(error).__name__})" if error else ""
         try:
-            await self.staff_alert(job, f"Model job `{job}` failed. Check bot logs before retrying.")
+            await self.staff_alert(job, f"Model job `{job}` failed{reason}. Check bot logs before retrying.")
         except Exception:
             logger.exception("model_projection_staff_alert_failed job=%s", job)
 

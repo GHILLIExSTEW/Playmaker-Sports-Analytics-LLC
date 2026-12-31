@@ -1,16 +1,23 @@
 from typing import Any
 
 import httpx
-from supabase import Client, create_client
+from supabase import Client, ClientOptions, create_client
 
 from src.config import SUPABASE_URL, SUPABASE_KEY
+
+
+def _new_client() -> Client:
+    # The library default is HTTP/2, which multiplexes all worker threads over one connection that is
+    # not thread-safe (failures look like KeyError(249), a stream ID). HTTP/1.1 pools one per request.
+    transport = httpx.Client(http2=False, timeout=120, follow_redirects=True)
+    return create_client(SUPABASE_URL, SUPABASE_KEY, ClientOptions(httpx_client=transport))
 
 
 class SupabaseService:
     def __init__(self) -> None:
         self.client: Client | None = None
         if SUPABASE_URL and SUPABASE_KEY:
-            self.client = create_client(SUPABASE_URL, SUPABASE_KEY)
+            self.client = _new_client()
 
     def _ensure_client(self) -> Client:
         if self.client is None:
@@ -24,14 +31,14 @@ class SupabaseService:
             except (httpx.RemoteProtocolError, httpx.TransportError):
                 if attempt == 2:
                     raise
-                self.client = create_client(SUPABASE_URL, SUPABASE_KEY)
+                self.client = _new_client()
 
     def _execute_once(self, operation):
         """Discard a failed transport without replaying a possibly committed operation."""
         try:
             return operation()
         except httpx.TransportError:
-            self.client = create_client(SUPABASE_URL, SUPABASE_KEY)
+            self.client = _new_client()
             raise
 
     def select(self, table: str, columns: str = "*", filters: dict[str, Any] | None = None):

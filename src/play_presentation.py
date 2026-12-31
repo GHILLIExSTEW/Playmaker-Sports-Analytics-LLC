@@ -304,6 +304,9 @@ class PlayPresentation(commands.Cog):
             await self.edit_play_message(message, embed=embed, view=view)
         except (httpx.HTTPError, asyncio.TimeoutError, ValueError, discord.HTTPException, APIError, RuntimeError) as exc:
             error = f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
+            # ValueErrors carry our own vendor-response reasons; other messages may contain request URLs.
+            if isinstance(exc, ValueError):
+                error = f"{error}: {str(exc)[:200]}"
             logger.warning("sportsbook_lookup_failed play=%s error=%s", play_id, error)
             await self.staff_alert(
                 "sportsbook_lookup", f"Sportsbook lookup failed for Play #{play_id} ({error}). "

@@ -107,6 +107,14 @@ def test_idempotent_insert_requires_a_key_on_every_row(monkeypatch):
         service.insert("plays", {"units": 1}, idempotency_column="submission_key")
 
 
+def test_client_never_multiplexes_threads_over_http2(monkeypatch):
+    monkeypatch.setattr(module, "SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setattr(module, "SUPABASE_KEY", "a.b.c")
+    client = module._new_client()
+    for session in (client.postgrest.session, client.storage.session):
+        assert session._transport._pool._http2 is False
+
+
 def test_execute_once_does_not_reset_client_for_application_errors(monkeypatch):
     service = object.__new__(module.SupabaseService)
     service.client = Mock()

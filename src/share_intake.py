@@ -581,7 +581,10 @@ class ShareIntake(commands.Cog):
             self.alerted_errors.pop("shared_slip_reconciliation", None)
         except Exception as exc:
             logger.exception("shared_slip_reconciliation_failed")
-            await self.alert_once("shared_slip_reconciliation", f"Shared slip reconciliation failed: {str(exc)[:1000]}")
+            await self.alert_once(
+                "shared_slip_reconciliation",
+                f"Shared slip reconciliation failed: {type(exc).__name__}: {str(exc)[:1000]}",
+            )
 
     @reconcile.before_loop
     async def before_reconcile(self) -> None:
