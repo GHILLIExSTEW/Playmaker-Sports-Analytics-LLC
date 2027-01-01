@@ -62,6 +62,7 @@ const PolicyPage = lazy(() => import('./PolicyPage'))
 const MerchandisePage = lazy(() => import('./MerchandisePage'))
 const SportPage = lazy(() => import('./SportPage'))
 const CurrentPicksFeed = lazy(() => import('./CurrentPicksFeed'))
+const OpenOfficialPlays = lazy(() => import('./CurrentPicksFeed').then((module) => ({ default: module.OpenOfficialPlays })))
 const CapperPageProfile = lazy(() => import('./CapperPageProfile'))
 
 type CapperDirectoryEntry = { name: string; avatar_url: string | null }
@@ -678,6 +679,9 @@ function Website() {
           </div>
         </section>
 
+        <Suspense fallback={null}>
+          <OpenOfficialPlays />
+        </Suspense>
         <Suspense fallback={<section className="personalized-feed"><p className="account-state">Loading your board…</p></section>}>
           <MemberHomeFeed results={publicResults} />
         </Suspense>

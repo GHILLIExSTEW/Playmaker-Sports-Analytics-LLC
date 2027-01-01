@@ -681,6 +681,40 @@ test('custom colors, font, banner and section order persist and render in DOM or
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 
+test('homepage gives visitors only an open official count', async ({ page }) => {
+  const control = await mockApi(page, { state: 'signed-out' })
+  await page.route('**/rest/v1/rpc/public_open_official_play_count', route => route.fulfill({ json: 2 }))
+  await page.goto('/')
+  const section = page.getByRole('region', { name: 'Open official plays' })
+  await expect(section).toContainText('2 official plays are open.')
+  await expect(section.getByRole('link', { name: 'Join HIGHROLLER' })).toHaveAttribute('href', '/membership')
+  await expect(section.getByRole('article')).toHaveCount(0)
+  expect(control.feedRequests).toBe(0)
+})
+
+test('homepage shows members open official plays with their Discord artwork', async ({ page }) => {
+  await mockApi(page, { dataset: [{ ...picks[0], capper: 'Official Playmaker Picks' }, picks[1]] })
+  await page.route('**/rest/v1/rpc/member_pick_art', route => route.fulfill({ json: [
+    { play_id: 2, badge_base64: 'iVBORw0KGgo=', badge_label: 'Devils @ Rangers' },
+  ] }))
+  await page.goto('/')
+  const section = page.getByRole('region', { name: 'Open official plays' })
+  await expect(section.getByRole('article')).toHaveCount(1)
+  await expect(section).toContainText('New NHL selection')
+  await expect(section).toContainText('To win: 1.67u')
+  await expect(section.getByRole('img', { name: 'Devils @ Rangers' })).toHaveAttribute('src', 'data:image/png;base64,iVBORw0KGgo=')
+})
+
+test('capper page collapses open plays into a menu per sport', async ({ page }) => {
+  await mockApi(page, { dataset: [{ ...picks[0], capper: 'First Capper' }, picks[1]] })
+  await page.goto('/cappers/first-capper')
+  await expect(page.locator('.current-picks-sport summary')).toHaveText(['NFL (1)', 'NHL (1)'])
+  await expect(page.getByRole('heading', { name: 'First NFL selection' })).toHaveCount(0)
+  await page.locator('.current-picks-sport summary', { hasText: 'NFL' }).click()
+  await expect(page.getByRole('heading', { name: 'First NFL selection' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'New NHL selection' })).toHaveCount(0)
+})
+
 test('filters by sport/capper and opens a current-only capper page', async ({ page }) => {
   await mockApi(page)
   await page.goto('/picks')

@@ -92,6 +92,19 @@
 .current-pick-card a { color: var(--green); }
 .current-pick-card header span, .current-pick-time { color: var(--muted); font-size: 13px; }
 .current-pick-card h3 { font-size: 22px; line-height: 1.4; }
+.current-pick-author { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.current-pick-author img { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; }
+.current-pick-embed { margin: 14px 0; padding: 14px 16px; border: 1px solid var(--line); border-left: 4px solid #5865f2; border-radius: 6px; }
+.current-pick-number { margin: 0; font-weight: 700; }
+.current-pick-body { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
+.current-pick-body > div { flex: 1 1 180px; min-width: 0; }
+.current-pick-art { width: 120px; margin: 0; text-align: center; }
+.current-pick-art img { max-width: 100%; max-height: 120px; object-fit: contain; }
+.current-pick-art figcaption { color: var(--muted); font-size: 12px; }
+.current-picks-sport { margin-bottom: 16px; }
+.current-picks-sport summary { cursor: pointer; padding: 12px 0; font: 700 24px/1.2 var(--display); text-transform: uppercase; border-bottom: 1px solid var(--line); }
+.current-picks-sport .current-picks-grid { margin-top: 16px; }
+.open-official-teaser { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; }
 .current-pick-line { font-weight: 700; display: flex; flex-wrap: wrap; gap: 20px; }
 .current-pick-analysis { white-space: pre-wrap; line-height: 1.65; }
 .current-pick-insight { margin: 16px 0; }
