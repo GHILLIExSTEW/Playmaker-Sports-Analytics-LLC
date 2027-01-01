@@ -163,6 +163,7 @@ def test_capper_tracker_reports_star_rating_as_not_applicable(monkeypatch):
         [play(tracking_scope="capper", stars=None)],
         [{"id": 1, "discord_user_id": "42"}],
     ))
+    reporting.capper_tracking = Mock(get_all_starts=Mock(return_value={}))
     request = SimpleNamespace(
         guild=SimpleNamespace(id=123), user=SimpleNamespace(id=99),
         response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),

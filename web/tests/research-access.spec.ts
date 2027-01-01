@@ -156,7 +156,7 @@ test('guide navigation opens the canonical content for operators without mobile 
   expect(guideContent.match(/<h2[\s>]/g)?.length).toBeGreaterThan(20)
   await expect(guide).toContainText('7,500')
   await expect(guide).toContainText('public_sport_model_events')
-  await expect(guide).toContainText('Laboratory /model')
+  await expect(guide).toContainText('/model in Laboratory')
   await page.setViewportSize({ width: 375, height: 812 })
   const size = await guide.evaluate((element) => ({ width: element.clientWidth, scroll: element.scrollWidth }))
   expect(size.scroll).toBeLessThanOrEqual(size.width)

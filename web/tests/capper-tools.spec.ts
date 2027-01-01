@@ -186,7 +186,7 @@ test('selected team pull reloads cached report and uses a separate allowance wit
   await page.getByRole('button', { name: /Buffalo Bills.*Kansas City Chiefs/ }).click()
   await page.getByLabel('Team to refresh').selectOption('1')
   await page.getByRole('button', { name: 'Pull latest team data', exact: true }).click()
-  await expect(page.getByRole('status')).toContainText('One data pull used; no AI action used.')
+  await expect(page.getByRole('status').filter({ hasText: 'One data pull used; no AI action used.' })).toBeVisible()
   expect(h.ai).toEqual([{ action: 'pull', competition: 'nfl', game_id: '1', team_id: '1' }])
   expect(h.calls.filter(name => name === 'capper_tools_game')).toHaveLength(2)
   expect(h.calls).toContain('capper_model_refresh_status')

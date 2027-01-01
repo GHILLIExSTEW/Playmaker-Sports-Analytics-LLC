@@ -205,8 +205,8 @@ def test_tracker_counts_only_current_operators():
 
 def test_only_operator_role_can_post_official_images():
     assert bot_module.TRACKER_ROLE_ID == 1328120848992960543
-    operator = SimpleNamespace(roles=[SimpleNamespace(id=1328120848992960543)])
-    member = SimpleNamespace(roles=[SimpleNamespace(id=bot_module.HIGHROLLER_ROLE_ID)])
+    operator = SimpleNamespace(id=1, roles=[SimpleNamespace(id=1328120848992960543)])
+    member = SimpleNamespace(id=2, roles=[SimpleNamespace(id=bot_module.HIGHROLLER_ROLE_ID)])
     assert bot_module.is_tracked_operator(operator)
     assert not bot_module.is_tracked_operator(member)
 

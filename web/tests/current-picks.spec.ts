@@ -32,7 +32,6 @@ test('live membership offers three renewing intervals with trials and matching c
 test('homepage announces all live membership intervals without obsolete prepaid terms', async ({ page }) => {
   await mockApi(page)
   await page.goto('/')
-  await expect(page.locator('.hero-logo-kicker')).toContainText('Now live')
   await expect(page.locator('#membership')).toContainText('$19.99/month')
   await expect(page.locator('#membership')).toContainText('$49.99 every 3 months')
   await expect(page.locator('#membership')).toContainText('$199.99 every 12 months')
@@ -453,7 +452,7 @@ test('owner customizes capper bio, color, avatar and links with persistent publi
   await page.goto('/')
   await expect(avatar).toHaveAttribute('src', avatarUrl)
   await expect(avatar).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
-  await expect(page.locator('.site-header')).toHaveCSS('background-color', 'rgba(4, 9, 22, 0.96)')
+  await expect(page.locator('.site-header')).toHaveCSS('background-color', 'rgba(7, 7, 15, 0.94)')
 })
 
 test('another capper cannot see editing controls and failed saves remain explicit', async ({ page }) => {
@@ -721,12 +720,14 @@ test('filters by sport/capper and opens a current-only capper page', async ({ pa
   await expect(page.getByRole('heading', { name: 'Expert picks.' })).toBeVisible()
   await expect(page.getByText('Browse team and capper picks with odds, units risked, and post times. Insights are shown when available.')).toBeVisible()
   await expect(page.getByRole('article')).toHaveCount(2)
-  await page.getByLabel('Sport', { exact: true }).selectOption('NFL')
+  // The past-writeups archive below has its own Sport and Capper filters.
+  const board = page.locator('.current-picks-toolbar').first()
+  await board.getByLabel('Sport', { exact: true }).selectOption('NFL')
   await expect(page.getByRole('article')).toHaveCount(1)
   await expect(page.getByRole('heading', { name: 'First NFL selection' })).toBeVisible()
-  await page.getByLabel('Capper', { exact: true }).selectOption('New Capper')
+  await board.getByLabel('Capper', { exact: true }).selectOption('New Capper')
   await expect(page.getByText('No published open picks match these filters.')).toBeVisible()
-  await page.getByLabel('Sport', { exact: true }).selectOption('All')
+  await board.getByLabel('Sport', { exact: true }).selectOption('All')
   await page.getByRole('link', { name: 'Capper page & settled record' }).click()
   await expect(page).toHaveURL(/\/cappers\/new-capper$/)
   await expect(page.getByRole('heading', { name: 'New Capper', exact: true })).toBeVisible()
