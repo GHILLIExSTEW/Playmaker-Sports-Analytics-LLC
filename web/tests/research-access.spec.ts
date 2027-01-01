@@ -124,7 +124,8 @@ for (const path of ['/models', '/nfl/lab', '/guide']) {
       })
       return access === 'error'
         ? route.fulfill({ status: 500, json: { message: 'Access check unavailable' } })
-        : route.fulfill({ json: { state: 'active', kind: access, expires_at: '2026-10-11T22:00:05Z' } })
+        // An already-expired grant would make the app recheck in a tight loop.
+        : route.fulfill({ json: { state: 'active', kind: access, expires_at: access === 'operator' ? '2026-10-11T22:00:05Z' : null } })
     })
     await page.goto(path)
     await expect(page.getByRole('alert')).toContainText('Membership access could not be verified')
