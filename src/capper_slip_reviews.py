@@ -760,7 +760,7 @@ class CapperSlipReviews(commands.Cog):
 
     async def delete_notice_reply(self, message: discord.Message) -> None:
         try:
-            await message.delete(reason="Submission rules thread is read-only; acknowledge with a reaction")
+            await message.delete()
         except discord.NotFound:
             logger.info("slip_notice_reply_already_deleted message=%s", message.id)
         except discord.HTTPException:
@@ -980,7 +980,7 @@ class CapperSlipReviews(commands.Cog):
                             if self.bot.user is None or archive_message.author.id != self.bot.user.id:
                                 raise RuntimeError("The saved archive entry is not bot-owned.")
                             try:
-                                await archive_message.delete(reason="Staff removed a failed capper slip review")
+                                await archive_message.delete()
                             except discord.NotFound:
                                 pass
 

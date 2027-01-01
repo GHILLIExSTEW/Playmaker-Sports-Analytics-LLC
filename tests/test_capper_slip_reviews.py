@@ -4,7 +4,7 @@ import time
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, call
+from unittest.mock import AsyncMock, Mock, call, create_autospec
 from io import BytesIO
 from PIL import Image
 
@@ -972,7 +972,7 @@ def test_staff_can_remove_failed_review_and_private_archive(monkeypatch):
         archive_thread.guild = SimpleNamespace(id=123)
         archive_thread.parent_id = archive_forum_id
         archive_message = SimpleNamespace(
-            author=SimpleNamespace(id=1), delete=AsyncMock(),
+            author=SimpleNamespace(id=1), delete=create_autospec(discord.Message, instance=True).delete,
         )
         archive_thread.fetch_message = AsyncMock(return_value=archive_message)
         review_thread = Mock(spec=discord.Thread)
@@ -2142,9 +2142,11 @@ def test_notice_reply_delete_errors_are_not_silently_ignored(monkeypatch, missin
     async def check():
         cog, _, _ = make_cog(monkeypatch)
         exception = discord.NotFound if missing else discord.Forbidden
-        message = SimpleNamespace(id=123, delete=AsyncMock(side_effect=exception(
+        message = create_autospec(discord.Message, instance=True)
+        message.id = 123
+        message.delete.side_effect = exception(
             SimpleNamespace(status=404 if missing else 403, reason="Unavailable"), "Unavailable",
-        )))
+        )
         if missing:
             await cog.delete_notice_reply(message)
             cog.publisher.staff_alert.assert_not_awaited()

@@ -266,9 +266,7 @@ async def cleanup_ready_days(bot, staff_alert):
 
 async def _delete_message(channel, message_id):
     try:
-        await channel.get_partial_message(message_id).delete(
-            reason="Shared-slip intake day ended and all plays settled"
-        )
+        await channel.get_partial_message(message_id).delete()
     except discord.NotFound as exc:
         if exc.code != 10008:
             raise

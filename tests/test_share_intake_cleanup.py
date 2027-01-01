@@ -1,7 +1,7 @@
 import asyncio
 from datetime import date, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, create_autospec
 
 import discord
 import pytest
@@ -97,8 +97,7 @@ class Store:
 def setup(monkeypatch, entries, plays):
     store = Store(entries, plays)
     monkeypatch.setattr(cleanup, "supabase_service", store)
-    message = Mock()
-    message.delete = AsyncMock()
+    message = create_autospec(discord.PartialMessage, instance=True)
     channel = Mock(id=50)
     channel.get_partial_message.return_value = message
     bot = Mock()
