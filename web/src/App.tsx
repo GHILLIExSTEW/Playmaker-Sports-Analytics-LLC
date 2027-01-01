@@ -35,9 +35,10 @@ type Result = {
 type LoadState = 'loading' | 'ready' | 'error' | 'configuration'
 type CapperSummary = { name: string; slug: string; avatar_url?: string | null; plays: number; wins: number; losses: number; net_units: number }
 type CapperRecordBreakdown = { plays: number; wins: number; losses: number; net_units: number }
-type PublicResultsQuery = { capper?: string; sport?: string; sports?: string[]; officialOnly?: boolean }
+type PublicResultsQuery = { capper?: string; sport?: string; sports?: string[]; officialOnly?: boolean; pastYear?: number }
 
 const resultsPageSize = 1000
+const firstRecordYear = 2026
 const maxCapperUnits = 3
 const localBrandLogoUrl = '/playmaker-mark-transparent.webp'
 const brandLogoUrl = import.meta.env.VITE_BRAND_LOGO_URL || 'https://lhsevzucmmzetpshpffv.supabase.co/storage/v1/object/public/website-assets/brand/playmaker-mark-transparent-512.webp'
@@ -86,10 +87,10 @@ async function fetchCapperDirectory(): Promise<CapperDirectoryEntry[]> {
 async function fetchPublicResults(options: PublicResultsQuery = {}): Promise<Result[]> {
   if (!supabase) throw new Error('Public Supabase configuration is missing.')
 
-  const fetchAll = async (rpc: 'public_settled_results' | 'current_capper_record_results', sport?: string) => {
+  const fetchAll = async (rpc: 'public_settled_results' | 'current_capper_record_results' | 'capper_record_results', sport?: string) => {
     const results: Result[] = []
     for (let offset = 0; ; offset += resultsPageSize) {
-      let request = supabase.rpc(rpc)
+      let request = rpc === 'capper_record_results' ? supabase.rpc(rpc, { p_year: options.pastYear }) : supabase.rpc(rpc)
       if (options.capper) request = request.eq('capper', options.capper)
       if (rpc === 'public_settled_results') request = request.eq('tracking_scope', 'official').eq('capper_record', false)
       if (sport ?? options.sport) request = request.eq('sport', sport ?? options.sport)
@@ -104,7 +105,7 @@ async function fetchPublicResults(options: PublicResultsQuery = {}): Promise<Res
     options.capper ? [] : options.sports?.length
       ? Promise.all(options.sports.map((sport) => fetchAll('public_settled_results', sport))).then(rows => rows.flat())
       : fetchAll('public_settled_results'),
-    options.officialOnly ? [] : fetchAll('current_capper_record_results'),
+    options.officialOnly ? [] : fetchAll(options.pastYear ? 'capper_record_results' : 'current_capper_record_results'),
   ])
   return [...team, ...individual].sort((first, second) =>
     Date.parse(second.settled_at) - Date.parse(first.settled_at))
@@ -169,14 +170,26 @@ function CapperAvatar({ name, avatarUrl, large = false }: { name: string; avatar
   return <img className={`capper-avatar-image${large ? ' is-large' : ''}`} src={avatarUrl || generatedAvatarUrl(name)} alt={`${name} avatar`} onError={() => setFailed(true)} />
 }
 
-function CapperDirectory({ cappers, directoryState, loadState, onRetry, standalone = false }: {
-  cappers: CapperSummary[]; directoryState: LoadState; loadState: LoadState; onRetry: () => void; standalone?: boolean
+function RecordYearPicker({ year, currentYear, onChange }: { year: number; currentYear: number; onChange: (year: number) => void }) {
+  if (currentYear <= firstRecordYear) return null
+  const years = Array.from({ length: currentYear - firstRecordYear + 1 }, (_, index) => currentYear - index)
+  return <div className="results-toolbar">
+    <div className="filter-group" role="group" aria-label="Record year">
+      {years.map((item) => <button className={year === item ? 'active' : ''} type="button" aria-pressed={year === item} key={item} onClick={() => onChange(item)}>{item}</button>)}
+    </div>
+    <span>Record year</span>
+  </div>
+}
+
+function CapperDirectory({ cappers, directoryState, loadState, onRetry, standalone = false, yearPicker }: {
+  cappers: CapperSummary[]; directoryState: LoadState; loadState: LoadState; onRetry: () => void; standalone?: boolean; yearPicker?: ReactNode
 }) {
   return <section className={`cappers-section${standalone ? ' cappers-page' : ''}`} id="cappers">
     <div className="section-heading compact">
       <div><p className="eyebrow">The room</p>{standalone ? <h1>Our cappers.</h1> : <h2>Know who made the call.</h2>}</div>
-      <p>Compare this calendar year's settled records, then visit a capper profile for current picks, performance trends, and results. Records reset January 1 (Eastern).</p>
+      <p>Compare each calendar year's settled records, then visit a capper profile for current picks, performance trends, and results. Records reset January 1 (Eastern).</p>
     </div>
+    {yearPicker}
     <div className="capper-grid">
       {cappers.map((capper, index) => (
         <article className="capper-card" key={capper.name}>
@@ -367,16 +380,19 @@ function Website() {
     })
     return () => { cancelled = true }
   }, [needsDirectory, directoryRetryCount])
+  const [chosenYear, setChosenYear] = useState<number | null>(null)
+  // Only the capper pages offer past years; everywhere else shows the current one.
+  const viewYear = (routePath === '/cappers' || profileSlug ? chosenYear : null) ?? recordYear
   useEffect(() => {
     if (!publicResultsMode) return
-    const key = `${recordYear}:${publicResultsMode}`
+    const key = `${viewYear}:${publicResultsMode}`
     const cached = publicResultsCache.current.get(key)
     if (cached) {
       setResults(cached)
       setLoadState('ready')
       return
     }
-    const fullHistory = publicResultsCache.current.get(`${recordYear}:all`)
+    const fullHistory = publicResultsCache.current.get(`${viewYear}:all`)
     if (fullHistory) {
       const projected = publicResultsMode === 'official'
         ? fullHistory.filter((result) => result.tracking_scope === 'official' && !result.capper_record)
@@ -400,6 +416,7 @@ function Website() {
         : publicResultsMode.startsWith('sport:')
         ? { officialOnly: true, sports: sportRouteResultNames }
           : {}
+    if (viewYear !== recordYear) options.pastYear = viewYear
     fetchPublicResults(options)
       .then((loadedResults) => {
         if (!cancelled) {
@@ -413,7 +430,7 @@ function Website() {
       })
 
     return () => { cancelled = true }
-  }, [publicResultsMode, recordYear, resultsRetryCount, profileCapperName, sportRouteName, sportRouteResultNames])
+  }, [publicResultsMode, recordYear, viewYear, resultsRetryCount, profileCapperName, sportRouteName, sportRouteResultNames])
 
   useEffect(() => {
     if (location.pathname !== '/') {
@@ -502,7 +519,11 @@ function Website() {
     setLoadState('loading')
     retryPublicData()
   }
-  const capperDirectory = <CapperDirectory cappers={cappers} directoryState={directoryState} loadState={loadState} onRetry={retryCapperDirectory} standalone={routePath === '/cappers'} />
+  const yearPicker = <RecordYearPicker year={viewYear} currentYear={recordYear} onChange={(year) => {
+    setChosenYear(year === recordYear ? null : year)
+    setSport('All')
+  }} />
+  const capperDirectory = <CapperDirectory cappers={cappers} directoryState={directoryState} loadState={loadState} onRetry={retryCapperDirectory} standalone={routePath === '/cappers'} yearPicker={routePath === '/cappers' ? yearPicker : null} />
   const sectionHref = (section: string) => routePath === '/' ? `#${section}` : `/#${section}`
   const homepagePageCount = Math.max(1, Math.ceil(officialResults.length / 10))
   const homepagePage = Math.min(resultsPage, homepagePageCount - 1)
@@ -597,9 +618,10 @@ function Website() {
               <Link to="/cappers" className="capper-back-link"><ArrowRight size={16} /> All cappers</Link>
               <div className="capper-identity">
                 <CapperAvatar key={selectedCapper.avatar_url} name={selectedCapperName} avatarUrl={selectedCapper.avatar_url} large />
-                <div><p className="eyebrow">Capper profile</p><h1 aria-label={selectedCapperName}><CapperName name={selectedCapper.name} heading /></h1><p>{recordYear} individual record · Based on first settlement, January 1 through December 31 (Eastern).</p></div>
+                <div><p className="eyebrow">Capper profile</p><h1 aria-label={selectedCapperName}><CapperName name={selectedCapper.name} heading /></h1>                <p>{viewYear} individual record · Based on first settlement, January 1 through December 31 (Eastern).</p></div>
               </div>
             </div>
+                            {yearPicker}
             <Suspense fallback={<p className="account-state">Loading capper profile...</p>}>
               <CapperPageProfile key={selectedCapper.name} name={selectedCapper.name} onAppearance={updateCapperBackground} onSaved={retryPublicData} />
             </Suspense>
@@ -624,7 +646,7 @@ function Website() {
               </Suspense>
             </div>,
             results: <section className="capper-profile-results" id="capper-results">
-              <div className="profile-section-heading"><p className="eyebrow">Verified history</p><h2>This year's settled plays.</h2><p>Net units are calculated from posted stake and American odds. Personal plays over 3u are excluded from the public capper record. Team plays are labeled as authored or tailed with a thumbs-up vote.</p></div>
+              <div className="profile-section-heading"><p className="eyebrow">Verified history</p><h2>{viewYear} settled plays.</h2><p>Net units are calculated from posted stake and American odds. Personal plays over 3u are excluded from the public capper record. Team plays are labeled as authored or tailed with a thumbs-up vote.</p></div>
               <div className="results-toolbar">
                 <div className="filter-group" aria-label="Filter this capper's results by sport">
                   {capperSports.map((item) => <button className={sport === item ? 'active' : ''} type="button" key={item} onClick={() => setSport(item)}>{item}</button>)}

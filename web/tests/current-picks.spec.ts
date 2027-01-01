@@ -933,6 +933,31 @@ test('individual record resets in an open tab at Eastern New Year without resett
   await expect(page.getByRole('table', {name:'Verified settled results'})).toContainText('December team winner')
 })
 
+test('capper pages can switch back to a finished year after the reset', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2027-01-02T12:00:00Z'))
+  await mockApi(page)
+  const play = { created_at: '2026-12-30T12:00:00Z', settled_at: '2026-12-31T12:00:00Z',
+    sport: 'NFL', capper: 'First Capper', selection: 'Last year winner', odds: 100, units: 1,
+    status: 'win', net_units: 1, tracking_scope: 'capper', capper_record: true, record_type: 'authored' }
+  await page.route('**/rpc/current_capper_record_results*', route => route.fulfill({ json: [] }))
+  const requestedYears: number[] = []
+  await page.route('**/rpc/capper_record_results*', route => {
+    requestedYears.push(route.request().postDataJSON().p_year)
+    return route.fulfill({ json: [play] })
+  })
+  await page.goto('/cappers')
+  const card = page.locator('.capper-card').filter({ hasText: 'First Capper' })
+  await expect(card).toContainText('0 settled plays · 0-0')
+  await page.getByRole('group', { name: 'Record year' }).getByRole('button', { name: '2026' }).click()
+  await expect(card).toContainText('1 settled plays · 1-0')
+  await card.getByRole('link').click()
+  await expect(page.getByText(/2026 individual record/)).toBeVisible()
+  await expect(page.locator('.capper-profile-results')).toContainText('Last year winner')
+  await page.getByRole('group', { name: 'Record year' }).getByRole('button', { name: '2027' }).click()
+  await expect(page.locator('.capper-profile-results')).toContainText('No settled results yet.')
+  expect(new Set(requestedYears)).toEqual(new Set([2026]))
+})
+
 for (const [name, expiresAt, elapsed] of [
   ['pass expiry', '2026-10-08T01:00:05Z', 5000],
 ] as const) {
