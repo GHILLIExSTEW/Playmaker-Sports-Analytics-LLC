@@ -31,9 +31,10 @@ def env(monkeypatch):
         channel = SimpleNamespace(id=channel_id, guild=guild, permissions_for=Mock(return_value=permissions))
 
         async def send(channel_id=channel_id, **kwargs):
-            message = SimpleNamespace(id=900 + channel_id, author=author, embeds=[kwargs["embed"]])
+            message = SimpleNamespace(id=900 + channel_id, author=author, content=kwargs["content"], embeds=[kwargs["embed"]])
 
             async def edit(**changes):
+                message.content = changes["content"]
                 message.embeds = [changes["embed"]]
 
             message.edit = AsyncMock(side_effect=edit)
@@ -238,6 +239,7 @@ def test_corrections_update_existing_message_without_ping_and_rewin_does_not_dup
     env.play["status"] = "win"
     asyncio.run(env.cog.send(None, 7))
     assert "CORRECTION" not in message.edit.call_args.kwargs["content"]
+    assert "<@&789>" not in message.content
     assert env.records[101]["displayed_status"] == "win"
     env.channels[101].send.assert_awaited_once()
 
@@ -404,6 +406,19 @@ def test_background_scan_repairs_corrections_but_never_creates_new_notifications
 def test_durable_event_scan_catches_script_settlements_and_acknowledges_revision(env):
     bang_service.pending.side_effect = lambda: [{"play_id": 7, "revision": "revision-1"}]
     asyncio.run(env.cog.refresh_bangs.coro(env.cog))
+    env.channels[101].send.assert_awaited_once()
+    bang_service.finish_event.assert_called_once_with(7, "revision-1")
+
+
+def test_durable_event_refresh_preserves_win_mention_without_pinging_again(env):
+    asyncio.run(env.cog.send(env.source, 7))
+    message = env.messages[(101, 1001)]
+    bang_service.pending.side_effect = lambda: [{"play_id": 7, "revision": "revision-1"}]
+
+    asyncio.run(env.cog.refresh_bangs.coro(env.cog))
+
+    assert message.content == "## 💰 BANG! 💸 🤑\n<@&789>"
+    assert message.edit.await_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
     env.channels[101].send.assert_awaited_once()
     bang_service.finish_event.assert_called_once_with(7, "revision-1")
 

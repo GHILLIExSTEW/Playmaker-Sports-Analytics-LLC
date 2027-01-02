@@ -376,7 +376,10 @@ class BangNotifications(commands.Cog):
         embed = build_bang_embed(play, source_url, self.bot.user, f"attachment://{file.filename}")
         embed.clear_fields()
         status = displayed_status(play)
-        content = "## 💰 BANG! 💸 🤑" if status == "win" else f"## BANG CORRECTION\nPlay #{play['id']}: {status.upper()}"
+        if status == "win":
+            content = message.content if record["displayed_status"] == "win" else "## 💰 BANG! 💸 🤑"
+        else:
+            content = f"## BANG CORRECTION\nPlay #{play['id']}: {status.upper()}"
         try:
             if record["is_test"] != self.get_testing():
                 raise RuntimeError("Testing mode changed during BANG correction. No message was edited.")
