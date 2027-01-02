@@ -75,7 +75,7 @@ def test_shared_content_rejects_unusable_or_multiple_shares(message):
 
 
 @pytest.mark.parametrize(("units", "kind"), [
-    ("0.5", "free"), ("1.5", "free"), ("1.75", "official"), ("3", "official"),
+    ("0.25", "free"), ("0.5", "free"), ("1.5", "free"), ("1.75", "official"), ("3", "official"),
 ])
 def test_submit_routes_once_and_keeps_author(monkeypatch, units, kind):
     monkeypatch.setattr(module, "GUILD_ID", 123)
@@ -234,8 +234,8 @@ def test_submit_refuses_other_user_and_invalid_stake(monkeypatch):
     interaction = SimpleNamespace(guild_id=123, channel_id=100, user=SimpleNamespace(id=43))
     with pytest.raises(ValueError):
         asyncio.run(cog.submit(interaction, 500, "1.75"))
-    for units in ("0.25", "1.51", "1.6", "3.25", "nan", "garbage"):
-        with pytest.raises(ValueError, match="0.25u increments"):
+    for units in ("0.1", "1.51", "1.6", "3.25", "nan", "garbage"):
+        with pytest.raises(ValueError):
             asyncio.run(cog.submit(interaction, 500, units))
     cog.resolve_channel.assert_not_awaited()
 
@@ -373,6 +373,8 @@ def test_inbox_is_created_without_using_the_forums_only_pin(monkeypatch):
     asyncio.run(cog.ensure_inbox())
     assert cog.thread_id == 100
     assert forum.create_thread.await_args.kwargs["name"] == module.INBOX_TITLE
+    assert "0.25–1.5u routes to Free Plays" in starter.content
+    assert "first valid Official stake is 1.75u" in starter.content
     thread.edit.assert_not_awaited()
 
 

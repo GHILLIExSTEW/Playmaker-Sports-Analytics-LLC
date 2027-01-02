@@ -23,8 +23,8 @@ logger = logging.getLogger("official_play_bot")
 INBOX_TITLE = "SHARE SLIPS HERE"
 INBOX_TEXT = (
     "Share one sportsbook link or slip image per message in this thread. "
-    "Enter your stake: 0.5–1.5u routes to Free Plays; 1.75–3u routes to Official review. "
-    "Stakes use 0.25u increments. "
+    "Enter your stake: 0.25–1.5u routes to Free Plays; above 1.5u through 3u routes to Official review. "
+    "Stakes use 0.25u increments, so the first valid Official stake is 1.75u. "
     "The bot creates a separate post and opens the usual review; confirm the details there. "
     "Shared images up to 50 MB are resized if needed, subject to the 16-megapixel limit. "
     "Official submissions still require the handshake on READ FIRST. "
@@ -137,7 +137,7 @@ class SharedStakeModal(discord.ui.Modal, title="Choose your stake"):
         super().__init__(timeout=300)
         self.cog, self.message_id = cog, message_id
         self.units = discord.ui.TextInput(
-            label="Free: 0.5–1.5u; Official: 1.75–3u",
+            label="Free: 0.25–1.5u; Official: above 1.5–3u (0.25u steps)",
             placeholder="0.25u steps, e.g. 1.5 or 1.75", min_length=1, max_length=6,
         )
         self.add_item(self.units)
@@ -396,7 +396,7 @@ class ShareIntake(commands.Cog):
         elif PlayService.validate_official_units(units_text) is None:
             kind = "official"
         else:
-            raise ValueError("Stake must be from 0.5u to 3u in 0.25u increments.")
+            raise ValueError("Free Play stakes are 0.25u to 1.5u; Official stakes are 1.75u to 3u, in 0.25u increments.")
         entry = await asyncio.to_thread(get_entry, message_id)
         if (not entry or entry["state"] != "ready" or interaction.guild_id != GUILD_ID
                 or str(interaction.channel_id) != entry["thread_id"]

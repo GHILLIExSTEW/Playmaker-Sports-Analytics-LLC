@@ -9,7 +9,7 @@ from typing import Any
 MAX_CAPPER_UNITS = 3
 MIN_OFFICIAL_UNITS = Decimal("1.75")
 UNIT_INCREMENT = Decimal("0.25")
-MIN_FREE_PLAY_UNITS = Decimal("0.5")
+MIN_FREE_PLAY_UNITS = Decimal("0.25")
 MAX_FREE_PLAY_UNITS = Decimal("1.5")
 
 
@@ -142,7 +142,7 @@ class PlayService:
         try:
             value = Decimal(str(units))
         except (InvalidOperation, TypeError, ValueError):
-            return "Free Play stake must be between 0.5u and 1.5u in 0.25u increments."
+            return "Free Play stake must be between 0.25u and 1.5u in 0.25u increments."
         if not value.is_finite() or not MIN_FREE_PLAY_UNITS <= value <= MAX_FREE_PLAY_UNITS:
             return f"Free Play units must be at least {MIN_FREE_PLAY_UNITS}u and at most {MAX_FREE_PLAY_UNITS}u."
         if value % UNIT_INCREMENT:

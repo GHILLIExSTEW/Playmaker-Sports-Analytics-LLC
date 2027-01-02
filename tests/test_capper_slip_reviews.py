@@ -872,7 +872,7 @@ def test_unknown_channel_does_not_trigger_prompt_reissue(monkeypatch):
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("units", ["0", "0.25", "1.01", "4", "nan"])
+@pytest.mark.parametrize("units", ["0", "0.1", "1.01", "4", "nan"])
 def test_invalid_modal_units_do_not_claim_publication(monkeypatch, units):
     async def check():
         cog, _, _ = make_cog(monkeypatch)
@@ -1514,7 +1514,7 @@ def test_post_title_stake_is_required_before_image_intake(monkeypatch, title, pr
 
 
 @pytest.mark.parametrize(("title", "units"), [
-    ("0.5u Devils PL", 0.5), ("1.5u Devils PL", 1.5),
+    ("0.25u Devils PL", 0.25), ("0.5u Devils PL", 0.5), ("1.5u Devils PL", 1.5),
 ])
 def test_direct_free_stake_routes_without_official_review(monkeypatch, title, units):
     cog, _, _ = make_cog(monkeypatch)
@@ -2083,6 +2083,8 @@ def test_submission_notice_explains_acknowledgement_and_seeds_handshake(monkeypa
         assert "The bot creates a thread there for each approved pick" in text
         assert "Confirm play details" in text and "Open form" in text
         assert "SHARE SLIPS HERE" in text
+        assert "Free: 0.25-1.50u; Official: >1.50-3u" in text
+        assert "title stake (1.75u-3u, 0.25u steps)" in text
         assert "1.75u Lakers ML" in text and "title stake" in text
         assert "the body may be blank" in text
         assert "first 3 official picks per Eastern day (4 for" in text

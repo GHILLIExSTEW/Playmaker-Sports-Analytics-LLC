@@ -51,9 +51,9 @@ SUBMISSION_NOTICE = (
     "Unacknowledged posts are deleted. React here and repost.\n"
     f"2. Create **one post per slip** in <#{CAPPER_BALLOT_CHANNEL_ID}>. Put stake in title (e.g. 1.75u Lakers ML). "
     "Attach one JPEG, PNG or WebP (10 MB max); the body may be blank. Optional: one sportsbook link with image/full preview. "
-    "0.5u-1.5u: Free Plays; 1.75u-3u: Official review. "
+    "Free: 0.25-1.50u; Official: >1.50-3u (0.25u steps). "
     "Or use **SHARE SLIPS HERE**. "
-    "Members see it. Hide names, IDs, balances and barcodes.\n"
+    "Members see it; hide names, IDs and balances.\n"
     "3. In your post, tap **Confirm play details**, then **Open form** within 3 minutes. "
     "Check every leg, odds and earliest start time. Your title stake (1.75u-3u, 0.25u steps) is pre-filled. "
     "Submit and get required approval before play starts.\n\n"
@@ -65,7 +65,7 @@ SUBMISSION_NOTICE = (
     "- No peer approval for your first 3 official picks per Eastern day (4 for the randomly chosen daily lead). "
     "Each extra pick needs one other active capper's approval. All odds rules still apply.\n"
     "- Each pick counts once for the team at your stake and only on your record as the author.\n"
-    "- If an Official submission is ineligible, opt in to Free Plays if offered (0.5u to 1.5u in 0.25u steps).\n\n"
+    "- If an Official submission is ineligible, opt in to Free Plays if offered (0.25u to 1.5u in 0.25u steps).\n\n"
     "**Privacy**\n"
     "Images go to OpenAI for extraction, not training. No link? If staff enable lookup, confirmed picks (not images) "
     "go to Unabated/Gambly for book buttons; odds may differ. "
@@ -274,8 +274,8 @@ class FreePlayUnitsModal(discord.ui.Modal, title="Choose Free Play units"):
         super().__init__(timeout=300)
         self.cog, self.ballot_id, self.prompt_id = cog, ballot_id, prompt_id
         self.units = discord.ui.TextInput(
-            label="Unit stake (0.5-1.5u, 0.25u steps)",
-            placeholder="For example: 0.5 or 1",
+            label="Unit stake (0.25-1.5u, 0.25u steps)",
+            placeholder="For example: 0.25 or 1",
             min_length=1,
             max_length=6,
         )
@@ -315,8 +315,8 @@ class FreePlayOptInModal(discord.ui.Modal, title="Opt in to a Free Play"):
         super().__init__(timeout=300)
         self.cog, self.ballot_id = cog, ballot_id
         self.units = discord.ui.TextInput(
-            label="Stake (0.5-1.5u, 0.25u steps)",
-            placeholder="For example: 0.75 or 1.5",
+            label="Stake (0.25-1.5u, 0.25u steps)",
+            placeholder="For example: 0.25 or 1.5",
             min_length=1,
             max_length=6,
         )
@@ -1876,7 +1876,7 @@ class CapperSlipReviews(commands.Cog):
         try:
             units = float(units_text.strip())
         except ValueError as exc:
-            raise ValueError("Enter a numeric unit stake from 0.5u to 1.5u in 0.25u steps.") from exc
+            raise ValueError("Enter a numeric unit stake from 0.25u to 1.5u in 0.25u steps.") from exc
         if error := PlayService.validate_free_play_units(units):
             raise ValueError(error)
         if FREE_PLAYS_CHANNEL_ID is None or CONFIRMATION_CHANNEL_ID is None:
