@@ -416,6 +416,72 @@ def test_shared_free_play_binds_record_before_publication(monkeypatch):
     assert events == [("bind", 8, 42, 7), ("publish",)]
 
 
+def test_shared_free_play_review_and_confirmation_stay_in_ballots(monkeypatch):
+    monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 303)
+    bind = Mock(return_value=True)
+    monkeypatch.setattr(module, "bind_shared_free_play", bind)
+    cog = submission()
+    cog.images.extract_play.return_value = parsed()
+    cog.publish_play.return_value.channel = SimpleNamespace(id=101)
+    source = message()
+    source.author = SimpleNamespace(id=1, bot=True)
+    source.webhook_id = None
+    source.channel = Mock(spec=discord.Thread, id=8, parent_id=303)
+    source.channel.name = "0.75u Shared slip"
+    ballot = Mock(spec=discord.Thread, id=500)
+    author = SimpleNamespace(id=42, bot=False, mention="<@42>")
+    interaction = request()
+    interaction.channel, interaction.channel_id = ballot, 500
+    interaction.message = SimpleNamespace(channel=ballot, edit=AsyncMock())
+
+    async def check():
+        await cog.handle_message(source, shared_author=author, review_channel=ballot)
+        source.channel.send.assert_not_awaited()
+        view = ballot.send.await_args.kwargs["view"]
+        await view.review_image.callback(interaction)
+        confirm = interaction.response.edit_message.await_args.kwargs["view"]
+        await confirm.confirm.callback(interaction)
+
+    asyncio.run(check())
+    bind.assert_called_once_with(8, 42, 7)
+    assert cog.official.create_play_record.call_args.kwargs["free_play_thread_id"] == "8"
+    assert cog.publish_play.await_args.args[2] == ("FREE_PLAYS_CHANNEL_ID", 8)
+    cog.confirm_recorded.assert_awaited_once()
+    assert "https://discord.com/channels/123/101/101" in interaction.followup.send.await_args.args[0]
+    assert interaction.message.edit.await_args.kwargs["view"] is None
+
+
+def test_ballot_free_play_edit_enforces_free_stake_and_cancel_uses_target(monkeypatch):
+    cancel = Mock(return_value=True)
+    monkeypatch.setattr(module, "cancel_shared_slip", cancel)
+    cog = submission()
+    interaction = request()
+    interaction.channel_id = 500
+    interaction.message = SimpleNamespace(channel=SimpleNamespace(), edit=AsyncMock())
+    data = {**parsed(), "units": 1, "shared_intake": True,
+            "shared_free_thread_id": 8, "shared_review_channel_id": 500}
+    modal = EditImageBetModal(cog, 42, data, 8, interaction.message)
+    modal.units._value = "2"
+    modal.team._value = "Home"
+    modal.selections._value = "Home ML"
+    modal.odds._value = "150"
+    asyncio.run(modal.on_submit(interaction))
+    assert "1.5u" in interaction.response.send_message.await_args.args[0]
+    asyncio.run(ConfirmImageView(cog, 42, data, 8).cancel.callback(interaction))
+    cancel.assert_called_once_with(8, 42)
+
+
+def test_ballot_free_play_rejects_confirmation_from_another_channel():
+    cog = submission()
+    interaction = request()
+    interaction.channel_id = 501
+    data = {**parsed(), "units": 1, "shared_intake": True,
+            "shared_free_thread_id": 8, "shared_review_channel_id": 500}
+    asyncio.run(ConfirmImageView(cog, 42, data, 8).confirm.callback(interaction))
+    assert "cannot be confirmed here" in interaction.followup.send.await_args.args[0]
+    cog.official.create_play_record.assert_not_called()
+
+
 @pytest.mark.parametrize("readable", [True, False])
 def test_free_forum_thread_create_waits_for_late_starter(monkeypatch, readable):
     monkeypatch.setattr(module, "FREE_PLAYS_CHANNEL_ID", 303)

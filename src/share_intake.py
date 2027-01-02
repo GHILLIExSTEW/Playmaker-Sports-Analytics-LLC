@@ -9,7 +9,7 @@ from io import BytesIO
 import discord
 from discord.ext import commands, tasks
 
-from src.config import FREE_PLAYS_CHANNEL_ID, GUILD_ID
+from src.config import CAPPER_BALLOT_CHANNEL_ID, FREE_PLAYS_CHANNEL_ID, GUILD_ID
 from src.discord_retry import read_discord_history, retry_discord
 from src.capper_slip_reviews import SlipConfirmation
 from src.interaction_views import PreparedModalView
@@ -25,7 +25,7 @@ INBOX_TEXT = (
     "Share one sportsbook link or slip image per message in this thread. "
     "Enter your stake: 0.25–1.5u routes to Free Plays; above 1.5u through 3u routes to Official review. "
     "Stakes use 0.25u increments, so the first valid Official stake is 1.75u. "
-    "The bot creates a separate post and opens the usual review; confirm the details there. "
+    "Review and confirm the details here; the bot posts the resulting play in the appropriate forum. "
     "Shared images up to 50 MB are resized if needed, subject to the 16-megapixel limit. "
     "Official submissions still require the handshake on READ FIRST. "
     "Your shared message stays here until the day's Official and Free Plays settle. "
@@ -450,7 +450,9 @@ class ShareIntake(commands.Cog):
                         ephemeral=True,
                     )
                 else:
-                    await interaction.followup.send(f"Created your Free Play post: {created.thread.jump_url}", ephemeral=True)
+                    await interaction.followup.send(
+                        "Review and confirm your Free Play using the review prompt here.", ephemeral=True,
+                    )
             except Exception as exc:
                 raise RuntimeError("The shared submission may have been created; staff must verify it before retrying.") from exc
         finally:
@@ -486,8 +488,8 @@ class ShareIntake(commands.Cog):
                     raise RuntimeError(f"Created Free Play thread {created.thread.id} could not be linked.")
                 await self.dispatch(str(message.id), created.thread.id, "free", author)
                 await message.channel.send(
-                    f"<@{author.id}>, your stake routes to Free Plays. Review and confirm your play here: "
-                    f"{created.thread.jump_url}",
+                    f"<@{author.id}>, your stake routes to Free Plays. Use the review prompt in this ballot "
+                    "to confirm your play.",
                     allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=author.id)]),
                 )
             except Exception as exc:
@@ -515,6 +517,17 @@ class ShareIntake(commands.Cog):
             submission = self.bot.get_cog("PlaySubmission")
             if not isinstance(submission, PlaySubmission):
                 raise RuntimeError("Free Play submission is not loaded.")
+            entry = await asyncio.to_thread(get_entry, int(message_id))
+            if (not entry or entry["state"] != "created" or entry["kind"] != "free"
+                    or str(entry["target_thread_id"]) != str(thread_id)
+                    or str(entry["author_id"]) != str(author.id)):
+                raise RuntimeError("The shared Free Play source could not be verified.")
+            review_channel = await self.resolve_channel(
+                int(entry["thread_id"]), "shared slip review", required=True,
+            )
+            if (not isinstance(review_channel, discord.Thread) or review_channel.guild.id != GUILD_ID
+                    or review_channel.parent_id != CAPPER_BALLOT_CHANNEL_ID):
+                raise RuntimeError("The shared Free Play review is outside the ballot forum.")
             starter = None
             for delay in (0, *FREE_PLAY_STARTER_DELAYS):
                 if delay:
@@ -529,7 +542,7 @@ class ShareIntake(commands.Cog):
                 raise RuntimeError(f"Shared Free Play starter {thread_id} was not readable after retries.")
             if self.bot.user is None or starter.author.id != self.bot.user.id:
                 raise RuntimeError("Shared Free Play starter is not bot-owned.")
-            await submission.handle_message(starter, shared_author=author)
+            await submission.handle_message(starter, shared_author=author, review_channel=review_channel)
         if not await asyncio.to_thread(
             update_entry, int(message_id), {"dispatch_state": "done"},
             {"state": "created", "dispatch_state": "sending"},

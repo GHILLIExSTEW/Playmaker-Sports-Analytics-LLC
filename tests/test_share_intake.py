@@ -325,6 +325,12 @@ def test_direct_ballot_routing_claims_once_and_preserves_original(monkeypatch, s
 
 def test_free_dispatch_retries_unreadable_starter(monkeypatch):
     monkeypatch.setattr(module, "FREE_PLAY_STARTER_DELAYS", (0, 0))
+    monkeypatch.setattr(module, "GUILD_ID", 123)
+    monkeypatch.setattr(module, "CAPPER_BALLOT_CHANNEL_ID", 200)
+    monkeypatch.setattr(module, "get_entry", lambda _: {
+        "state": "created", "kind": "free", "target_thread_id": "700",
+        "author_id": "42", "thread_id": "500",
+    })
     states = []
     monkeypatch.setattr(module, "update_entry", lambda _, values, expected: states.append(values) or True)
     bot = Mock(user=SimpleNamespace(id=1))
@@ -336,15 +342,39 @@ def test_free_dispatch_retries_unreadable_starter(monkeypatch):
     not_ready = discord.NotFound(response, {"code": 10008, "message": "Unknown Message"})
     starter = SimpleNamespace(author=SimpleNamespace(id=1))
     thread.fetch_message = AsyncMock(side_effect=[not_ready, starter])
+    review_channel = Mock(spec=discord.Thread, id=500, parent_id=200, guild=SimpleNamespace(id=123))
     cog = module.ShareIntake(
-        bot, resolve_channel=AsyncMock(return_value=thread), staff_alert=AsyncMock(),
+        bot, resolve_channel=AsyncMock(side_effect=[thread, review_channel]), staff_alert=AsyncMock(),
         get_testing=lambda: False, is_tracked_operator=lambda _: True,
     )
     author = SimpleNamespace(id=42)
     asyncio.run(cog.dispatch("500", 700, "free", author))
     assert thread.fetch_message.await_count == 2
-    submission.handle_message.assert_awaited_once_with(starter, shared_author=author)
+    submission.handle_message.assert_awaited_once_with(starter, shared_author=author, review_channel=review_channel)
     assert states == [{"dispatch_state": "sending"}, {"dispatch_state": "done"}]
+
+
+def test_free_dispatch_rejects_review_channel_outside_ballot_forum(monkeypatch):
+    monkeypatch.setattr(module, "GUILD_ID", 123)
+    monkeypatch.setattr(module, "CAPPER_BALLOT_CHANNEL_ID", 200)
+    monkeypatch.setattr(module, "get_entry", lambda _: {
+        "state": "created", "kind": "free", "target_thread_id": "700",
+        "author_id": "42", "thread_id": "500",
+    })
+    monkeypatch.setattr(module, "update_entry", lambda *_: True)
+    submission = Mock(spec=module.PlaySubmission)
+    submission.handle_message = AsyncMock()
+    bot = Mock()
+    bot.get_cog.return_value = submission
+    thread = Mock(spec=discord.Thread)
+    review_channel = Mock(spec=discord.Thread, id=500, parent_id=999, guild=SimpleNamespace(id=123))
+    cog = module.ShareIntake(
+        bot, resolve_channel=AsyncMock(side_effect=[thread, review_channel]), staff_alert=AsyncMock(),
+        get_testing=lambda: False, is_tracked_operator=lambda _: True,
+    )
+    with pytest.raises(RuntimeError, match="outside the ballot forum"):
+        asyncio.run(cog.dispatch("500", 700, "free", SimpleNamespace(id=42)))
+    submission.handle_message.assert_not_awaited()
 
 
 def test_inbox_is_created_without_using_the_forums_only_pin(monkeypatch):

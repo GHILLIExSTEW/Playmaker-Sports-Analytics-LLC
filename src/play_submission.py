@@ -161,7 +161,10 @@ class PlaySubmission(commands.Cog):
             f"{sum(FREE_PLAY_STARTER_DELAYS):g}s. If the capper got no review prompt, ask them to make a new post.",
         )
 
-    async def handle_message(self, message: discord.Message, *, shared_author: discord.Member | None = None) -> bool:
+    async def handle_message(
+        self, message: discord.Message, *, shared_author: discord.Member | None = None,
+        review_channel: discord.Thread | None = None,
+    ) -> bool:
         """Return whether this message consumes routing; prefix commands stay in the bot."""
         if shared_author is not None:
             message = SharedSource(message, shared_author)
@@ -191,6 +194,7 @@ class PlaySubmission(commands.Cog):
         else:
             free_post = False
             text = message.content
+        prompt_channel = review_channel or message.channel
         if not can_submit_play_image(message.author, self.is_tracked_operator):
             return False
         if free_post:
@@ -201,23 +205,23 @@ class PlaySubmission(commands.Cog):
                 message.content, (embed.url for embed in getattr(message, "embeds", [])),
             ) if free_post else None
         except ValueError as exc:
-            await message.channel.send(f"{exc} Create a new Free Plays post to retry.")
+            await prompt_channel.send(f"{exc} Create a new post to retry.")
             return False
         if not images and not share:
             if free_post:
-                await message.channel.send("Create a new Free Plays post with the slip image attached to the opening message.")
+                await prompt_channel.send("Create a new post with the slip image attached to the opening message.")
             return False
         try:
             if share:
                 units = ImagePlayService.extract_units_from_text(message.channel.name)
                 error = PlayService.validate_free_play_units(units)
                 if error:
-                    await message.channel.send(f"{error} Create a new Free Plays post with the stake in the title (e.g. `1u`).")
+                    await prompt_channel.send(f"{error} Create a new post with the stake in the title (e.g. `1u`).")
                     return False
                 try:
                     slip = await slip_image(message, images, share)
                 except ValueError as exc:
-                    await message.channel.send(f"{exc} Create a new Free Plays post to retry.")
+                    await prompt_channel.send(f"{exc} Create a new post to retry.")
                     return False
                 image_url = (
                     "data:image/png;base64," + base64.b64encode(slip).decode("ascii")
@@ -232,10 +236,12 @@ class PlaySubmission(commands.Cog):
                     parsed["units"] = ImagePlayService.extract_units_from_text(message.channel.name)
             if shared_author is not None:
                 parsed["shared_intake"] = True
+                if review_channel is not None:
+                    parsed["shared_free_thread_id"] = message.channel.id
+                    parsed["shared_review_channel_id"] = review_channel.id
         except Exception as exc:
             logger.exception("automatic_image_extract_failed message=%s", message.id)
-            # This channel is public: give the author something actionable, keep provider
-            # details (which can include raw API response text) for the staff alert and logs.
+            # Keep provider details out of the user-facing message.
             reason = str(exc) if isinstance(exc, (BallotUnreadable, VisionBudgetDenied)) else (
                 "the image reader is unavailable right now. Staff have been notified"
             )
@@ -244,15 +250,15 @@ class PlaySubmission(commands.Cog):
                 f"Image reading failed for {message.author.mention}'s post {message.jump_url}\n`{str(exc)[:1500]}`",
             )
             advice = "Start a new post with a clear slip image." if free_post else "You can still record it with /play."
-            await message.channel.send(
+            await prompt_channel.send(
                 f"{message.author.mention}, I could not read that betting image: {reason}. {advice}", delete_after=30,
             )
             return False
         try:
             link_notice = f" Members can open the shared {share.book} link." if share else ""
-            await message.channel.send(
-                (f"{message.author.mention}, review your Free Play. Confirming deletes this post and all replies, "
-                 f"then opens a new post with the generated card.{link_notice}") if free_post else "User Reviewing Bet",
+            await prompt_channel.send(
+                (f"{message.author.mention}, review your Free Play. Confirming replaces the Free Plays post and its replies "
+                 f"with a new generated card.{link_notice}") if free_post else "User Reviewing Bet",
                 view=AutoImageView(self, message.author.id, parsed, message.id),
             )
         except discord.HTTPException as exc:
@@ -464,23 +470,33 @@ class ConfirmImageView(discord.ui.View):
             await interaction.followup.send("This image is already being recorded or its review has finished.", ephemeral=True)
             return
         self.recording = True
-        free_post = is_free_play_thread(interaction.channel)
+        shared_thread_id = self.parsed.get("shared_free_thread_id")
+        free_post = is_free_play_thread(interaction.channel) or shared_thread_id is not None
+        free_thread_id = shared_thread_id or interaction.channel_id
         try:
             official = self.submission.official
-            if free_post and (self.submission.get_testing() or self.source_message_id != interaction.channel_id):
+            if free_post and (
+                self.submission.get_testing() or self.source_message_id != free_thread_id
+                or (shared_thread_id is not None and interaction.channel_id != self.parsed.get("shared_review_channel_id"))
+            ):
                 await interaction.followup.send("This Free Play cannot be confirmed here or in testing mode.", ephemeral=True)
                 return
             if not free_post and self.source_message_id and await asyncio.to_thread(official.get_play_for_message, self.source_message_id):
                 await interaction.followup.send("This image has already been recorded.", ephemeral=True)
                 return
-            if not self.submission.get_testing() and is_free_play(interaction):
+            if not self.submission.get_testing() and (free_post or is_free_play(interaction)):
                 if error := PlayService.validate_free_play_units(self.parsed["units"]):
                     await interaction.followup.send(error, ephemeral=True)
                     return
             legs = self.parsed["legs"]
+            identity = (
+                {"discord_user_id": str(interaction.user.id), "username": interaction.user.display_name,
+                 "tracking_scope": "capper", "free_play_thread_id": str(free_thread_id)}
+                if shared_thread_id is not None else self.submission.record_identity(interaction)
+            )
             payload = await asyncio.to_thread(
                 official.create_play_record,
-                **self.submission.record_identity(interaction),
+                **identity,
                 units=float(self.parsed["units"]), legs=len(legs),
                 odds=PlayService.combine_american_odds([int(leg["odds"]) for leg in legs]),
                 team_name=self.parsed.get("team_name") or "",
@@ -494,10 +510,10 @@ class ConfirmImageView(discord.ui.View):
                 # Once saved, a failed send needs reconciliation, not another confirmation.
                 self.stop()
                 if self.parsed.get("shared_intake") and not await asyncio.to_thread(
-                    bind_shared_free_play, interaction.channel_id, interaction.user.id, int(payload["play_id"]),
+                    bind_shared_free_play, free_thread_id, interaction.user.id, int(payload["play_id"]),
                 ):
                     raise RuntimeError("The shared Free Play could not be linked to its intake message.")
-                payload["free_play_thread_id"] = str(interaction.channel_id)
+                payload["free_play_thread_id"] = str(free_thread_id)
                 if isinstance(self.parsed.get("sportsbook_share"), SportsbookShare):
                     payload["sportsbook_share"] = self.parsed["sportsbook_share"]
                     payload["shared_slip_image"] = self.parsed["shared_slip_image"]
@@ -506,11 +522,23 @@ class ConfirmImageView(discord.ui.View):
             repost = None
             if not free_post and self.source_message_id and interaction.channel is not None:
                 repost = await self.submission.repost_play(interaction.channel, self.source_message_id, payload, interaction.user)
-            message = repost or await self.submission.publish_play(interaction, payload, self.submission.submission_target(interaction))
+            target = (
+                ("FREE_PLAYS_CHANNEL_ID", free_thread_id)
+                if shared_thread_id is not None else self.submission.submission_target(interaction)
+            )
+            message = repost or await self.submission.publish_play(interaction, payload, target)
             if free_post:
                 payload["free_play_thread_id"] = str(message.channel.id)
                 payload["free_play_url"] = f"https://discord.com/channels/{interaction.guild_id}/{message.channel.id}/{message.id}"
                 await self.submission.confirm_recorded(interaction, payload)
+                if shared_thread_id is not None:
+                    if interaction.message is not None:
+                        await interaction.message.edit(
+                            content=f"Free Play recorded: {payload['free_play_url']}", embed=None, view=None,
+                        )
+                    await interaction.followup.send(
+                        f"Free Play recorded: {payload['free_play_url']}", ephemeral=True,
+                    )
                 return
             if repost is None and self.source_message_id and interaction.channel is not None:
                 try:
@@ -540,8 +568,8 @@ class ConfirmImageView(discord.ui.View):
             logger.exception("image_play_confirm_failed interaction=%s", interaction.id)
             if free_post:
                 await self.submission.staff_alert(
-                    f"free_play_confirm:{interaction.channel_id}",
-                    f"Check the saved play and card for Free Plays thread {interaction.channel_id}: {str(exc)[:1000]}",
+                    f"free_play_confirm:{free_thread_id}",
+                    f"Check the saved play and card for Free Plays thread {free_thread_id}: {str(exc)[:1000]}",
                 )
                 notice = "Free Play confirmation could not finish. Staff have been notified. Please don't repost."
                 try:
@@ -564,7 +592,10 @@ class ConfirmImageView(discord.ui.View):
         if self.parsed.get("shared_intake"):
             await interaction.response.defer(ephemeral=True)
             try:
-                cancelled = await asyncio.to_thread(cancel_shared_slip, interaction.channel_id, interaction.user.id)
+                cancelled = await asyncio.to_thread(
+                    cancel_shared_slip, self.parsed.get("shared_free_thread_id") or interaction.channel_id,
+                    interaction.user.id,
+                )
                 if not cancelled:
                     raise RuntimeError("The shared intake cancellation could not be verified.")
                 await interaction.message.edit(content="Image import cancelled.", embed=None, view=None)
@@ -595,7 +626,9 @@ class EditImageBetModal(discord.ui.Modal, title="Edit Detected Bet"):
         self.source_message_id = source_message_id
         legs = parsed["legs"]
         self.units = discord.ui.TextInput(
-            label=f"Units (0.5-{MAX_FREE_PLAY_UNITS}, 0.25 steps)" if submission.free_play_form(review_message) else "Units (max 3)",
+            label=f"Units (0.25-{MAX_FREE_PLAY_UNITS}, 0.25 steps)" if (
+                parsed.get("shared_free_thread_id") is not None or submission.free_play_form(review_message)
+            ) else "Units (max 3)",
             default=str(parsed.get("units") or ""), required=True, max_length=20,
         )
         self.team = discord.ui.TextInput(
@@ -630,7 +663,9 @@ class EditImageBetModal(discord.ui.Modal, title="Edit Detected Bet"):
                 raise ValueError("Units must be greater than zero.")
             units_error = (
                 PlayService.validate_free_play_units(units)
-                if not self.submission.get_testing() and is_free_play(interaction)
+                if not self.submission.get_testing() and (
+                    self.parsed.get("shared_free_thread_id") is not None or is_free_play(interaction)
+                )
                 else PlayService.validate_capper_units(units)
             )
             if units_error:
@@ -679,8 +714,8 @@ class AutoUnitsModal(discord.ui.Modal, title="Enter Units"):
         super().__init__()
         self.submission, self.owner_id, self.parsed = submission, owner_id, parsed
         self.source_message_id = source_message_id
-        if submission.free_play_form(review_message):
-            self.units.label = f"Units risked (0.5-{MAX_FREE_PLAY_UNITS}, 0.25 steps)"
+        if parsed.get("shared_free_thread_id") is not None or submission.free_play_form(review_message):
+            self.units.label = f"Units risked (0.25-{MAX_FREE_PLAY_UNITS}, 0.25 steps)"
             self.units.placeholder = "Example: 1"
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
@@ -696,7 +731,9 @@ class AutoUnitsModal(discord.ui.Modal, title="Enter Units"):
             return
         units_error = (
             PlayService.validate_free_play_units(units)
-            if not self.submission.get_testing() and is_free_play(interaction)
+            if not self.submission.get_testing() and (
+                self.parsed.get("shared_free_thread_id") is not None or is_free_play(interaction)
+            )
             else PlayService.validate_capper_units(units)
         )
         if units_error:
